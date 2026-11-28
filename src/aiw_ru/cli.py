@@ -796,6 +796,11 @@ class Signal:
     def truncated(self) -> bool:
         return self.coverage is not None and self.coverage.truncated
 
+    @property
+    def needs_fragments(self) -> bool:
+        """Текст длиннее одного фрагмента: где в нём ИИ, classify показывает по фрагментам."""
+        return self.coverage is not None and models.needs_fragments(self.loaded, self.coverage)
+
 
 def model_signal(a: Args, text: str, result: AnalysisResult | None = None) -> Signal | None:
     """Вероятность от необязательной модели, если она установлена и не выключена --no-model.
@@ -902,11 +907,37 @@ def read_facts(sig: Signal | None) -> list[tuple[str, str]]:
     return coverage_facts + foreign_fact(sig)
 
 
+def whole_read_note(sigs: Sequence[Signal], target: str) -> str:
+    """Длинный текст модели прочитали целиком, а где в нём ИИ, показывает classify по фрагментам.
+
+    Если ни одна модель не поставила текст выше порога, ещё и оговорка: низкое число по длинному тексту
+    не обещает, что его писал человек. ModernBERT по тексту целиком нашла 15 из 31 длинного текста ИИ
+    (docs/long-documents.md, «Окно 8192»)."""
+    one = len(sigs) == 1
+    read = (
+        "Модель прочитала длинный текст целиком и оценила его одним числом"
+        if one
+        else "Модели прочитали длинный текст целиком и оценили его одним числом каждая"
+    )
+    doubt = ""
+    if not any(sig.ai for sig in sigs):
+        doubt = (
+            ", а низкое число не обещает, что такой текст писал человек"
+            if one
+            else ", а низкие числа не обещают, что такой текст писал человек"
+        )
+    return f"{read}{doubt}. В каких строках модель видит ИИ, покажет проверка по фрагментам: aiw-ru classify {target}"
+
+
 def fragments_hint(sig: Signal | None, file: str | None) -> None:
-    """Под сводкой scan и antiplagiat: модель видела только начало, весь текст проверит classify."""
-    if sig is not None and sig.truncated:
-        target = file if file and file != "-" else "<файл>"
+    """Под сводкой scan и antiplagiat: текст длиннее одного фрагмента classify проверит по фрагментам."""
+    if sig is None:
+        return
+    target = file if file and file != "-" else "<файл>"
+    if sig.truncated:
         note(f"Модель прочитала только начало текста. Весь текст по фрагментам: aiw-ru classify {target}")
+    elif sig.needs_fragments:
+        note(whole_read_note([sig], target))
 
 
 # Если по замеру первых фрагментов ждать дольше, stderr говорит, сколько примерно.
@@ -1010,9 +1041,49 @@ def not_russian_note(n: int) -> str:
     return f"{plural(n, 'фрагмент', 'фрагмента', 'фрагментов')} не на русском, модель {pronoun} не оценивала."
 
 
-def show_fragments(scan: models.ChunkScan, loaded: models.Loaded) -> None:
-    """Таблица фрагментов длинного текста, итог и сколько заняла проверка."""
-    threshold = loaded.threshold
+# Столько фрагментов выше порога при вероятности по тексту ниже порога — уже расхождение. Автора оно не
+# называет: так бывает и у 8–16 % человеческих документов (docs/long-documents.md), а на длинных текстах
+# test LLMTrace у ModernBERT оно было у 2 из 31 текста ИИ и у 5 из 60 человеческих. Строка зовёт сверить
+# отмеченные строки.
+DISAGREE_ABOVE = 2
+
+
+def disagreement(sig: Signal, scan: models.ChunkScan) -> str | None:
+    """Строка под итогом фрагментов classify, когда вероятность по тексту и фрагменты говорят разное.
+
+    Вероятность ниже порога, а фрагментов выше порога DISAGREE_ABOVE и больше: низкое число по длинному
+    тексту не обещает, что его писал человек, но и фрагменты здесь не решают, поэтому строка зовёт сверить
+    отмеченные строки. Вероятность по тексту целиком уверенно выше порога, а все фрагменты ниже: на длинных
+    человеческих текстах test LLMTrace ModernBERT целиком выше порога не ставила ни одного из 60. Второе —
+    только если модель прочитала текст целиком: окно, которое видит лишь начало, у трансформера и
+    mini-frida почти совпадает с первым фрагментом, и такого веса у этого числа нет."""
+    rated = scan.rated
+    if sig.probability is None or not rated:
+        return None
+    above = sum(chunk.above(sig.loaded.threshold) for chunk in rated)
+    if not sig.ai and above >= DISAGREE_ABOVE:
+        found = f"выше порога {plural(above, 'фрагмент', 'фрагмента', 'фрагментов')} из {len(rated)}"
+        why = (
+            "Модель прочитала только начало, а фрагменты — весь текст"
+            if sig.truncated
+            else "Низкая вероятность по длинному тексту не обещает, что его писал человек"
+        )
+        where = "по началу текста" if sig.truncated else "по тексту целиком"
+        return (
+            f"Вероятность {where} ниже порога, а {found}. {why}, но два фрагмента выше порога бывают и у "
+            "8–16 % человеческих документов: сверьте отмеченные строки с текстом и находками scan."
+        )
+    if sig.ai and not sig.near_threshold and above == 0 and not sig.truncated:
+        return (
+            "Вероятность по тексту целиком выше порога, а все фрагменты ниже. Высокая вероятность по тексту "
+            "целиком — признак сильнее фрагментов: на длинных человеческих текстах она почти не бывает выше порога."
+        )
+    return None
+
+
+def show_fragments(scan: models.ChunkScan, sig: Signal) -> None:
+    """Таблица фрагментов длинного текста, итог, расхождение с вероятностью по тексту и сколько заняла проверка."""
+    threshold = sig.loaded.threshold
 
     def style(probability: float) -> str:
         return "yellow" if near(probability, threshold) else "red" if probability >= threshold else "green"
@@ -1051,6 +1122,9 @@ def show_fragments(scan: models.ChunkScan, loaded: models.Loaded) -> None:
         out(indented(Text.styled("Все фрагменты ниже порога.", "green")))
     else:
         out(indented(Text.styled("Модель не оценила ни одного фрагмента.", "yellow")))
+    differs = disagreement(sig, scan)
+    if differs:
+        warn(differs, "yellow")
     if scan.skipped:
         note(not_russian_note(scan.skipped))
     out()
@@ -1862,11 +1936,13 @@ def cmd_classify_all(a: Args) -> int:
             continue
         facts([*(signal_fact(sig, sig.loaded.model.title) for sig in sigs), *foreign_fact(sigs[0])])
         out(indented(agreement(sigs)))
+        target = file if file != "-" else "<файл>"
         if any(sig.truncated for sig in sigs):
-            target = file if file != "-" else "<файл>"
             note(
                 f"Модели прочитали только начало текста. Весь текст по фрагментам: aiw-ru classify --model ИМЯ {target}"
             )
+        elif any(sig.needs_fragments for sig in sigs):
+            note(whole_read_note(sigs, target))
     out()
     note(
         "Модели обучены на русской части корпуса LLMTrace и видели не все жанры; короткие тексты они различают хуже. "
@@ -1888,7 +1964,7 @@ def cmd_classify(a: Args) -> int:
     def one(text: str) -> tuple[Signal, models.ChunkScan | None]:
         sig = signal(loaded, text)
         # Текст не на русском модель не читает, поэтому и фрагментов у него нет.
-        if sig.coverage is None or a.no_fragments or not models.needs_fragments(loaded, sig.coverage):
+        if a.no_fragments or not sig.needs_fragments:
             return sig, None
         return sig, models.scan_chunks(loaded, text, limit=a.max_fragments, progress=eta(loaded))
 
@@ -1910,7 +1986,7 @@ def cmd_classify(a: Args) -> int:
         facts([signal_fact(sig), *read_facts(sig)])
         if scan is not None:
             out()
-            show_fragments(scan, loaded)
+            show_fragments(scan, sig)
     out()
     note(
         "Модель обучена на русской части корпуса LLMTrace и видела не все жанры. Вероятность — сигнал, а не "

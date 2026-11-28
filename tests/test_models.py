@@ -672,6 +672,99 @@ def test_scan_and_all_say_what_the_model_read(long_doc: str, model_dir: Path, ca
     assert "Прочитано" not in cli(capsys, "classify", "--model", "lightgbm", long_doc)[1]
 
 
+# Абзацы-фрагменты крошечной модели: 0,975 и 0,001 по отдельности.
+AI_PARAGRAPH, HUMAN_PARAGRAPH = "является ключевую данный еще", "ну вот короче типа"
+
+
+def write_doc(tmp_path: Path, name: str, paragraphs: list[str]) -> str:
+    path = tmp_path / name
+    path.write_text("\n\n".join(paragraphs), encoding="utf-8", newline="")
+    return str(path)
+
+
+def test_classify_flags_low_whole_text_with_fragments_above(
+    long_doc: str, transformer_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """модель прочитала текст целиком и ставит его ниже порога, а выше порога два фрагмента: classify это выделяет"""
+    set_spec(transformer_dir, read_length=64)
+    doc = write_doc(tmp_path, "inserts.md", [AI_PARAGRAPH] * 2 + [HUMAN_PARAGRAPH] * 8)
+    data = json.loads(cli(capsys, "classify", "--json", doc)[1])
+    assert not data["read"]["truncated"] and not data["ai"] and not data["nearThreshold"]
+    assert data["fragments"]["aboveThreshold"] == 2
+    out = flat(cli(capsys, "classify", doc)[1])
+    assert "Вероятность по тексту целиком ниже порога, а выше порога 2 фрагмента из 10." in out
+    assert "Низкая вероятность по длинному тексту не обещает, что его писал человек" in out
+    assert "два фрагмента выше порога бывают и у 8–16 % человеческих документов" in out
+    # автора расхождение не называет: строка зовёт сверить строки, а не верить фрагментам
+    assert "сверьте отмеченные строки с текстом и находками scan" in out
+    # один фрагмент выше порога не расхождение: о нём уже сказано, что это слабый признак
+    out = flat(cli(capsys, "classify", long_doc)[1])
+    assert "слабый признак" in out and "Вероятность по тексту целиком" not in out
+    # фрагменты выключены: сравнивать не с чем
+    assert "Вероятность по тексту целиком" not in flat(cli(capsys, "classify", "--no-fragments", doc)[1])
+
+
+def test_classify_flags_low_beginning_with_fragments_above(
+    long_doc: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """модель прочитала только начало: расхождение с фрагментами названо по началу текста"""
+    doc = write_doc(tmp_path, "tail.md", [HUMAN_PARAGRAPH, AI_PARAGRAPH, AI_PARAGRAPH])
+    out = flat(cli(capsys, "classify", doc)[1])
+    assert "Прочитано" in out
+    assert "Вероятность по началу текста ниже порога, а выше порога 2 фрагмента из 3." in out
+    assert "Модель прочитала только начало, а фрагменты — весь текст" in out
+    assert "8–16 % человеческих документов" in out
+
+
+def test_classify_flags_high_whole_text_with_fragments_below(
+    long_doc: str, transformer_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """у крошечной модели логит копится по длине: текст целиком выше порога, а каждый фрагмент ниже"""
+    set_spec(transformer_dir, read_length=64)
+    doc = write_doc(tmp_path, "whole.md", ["ну типа данный еще"] * 4)
+    data = json.loads(cli(capsys, "classify", "--json", doc)[1])
+    assert data["ai"] and not data["nearThreshold"] and data["fragments"]["aboveThreshold"] == 0
+    out = flat(cli(capsys, "classify", doc)[1])
+    assert "Вероятность по тексту целиком выше порога, а все фрагменты ниже." in out
+    assert "Высокая вероятность по тексту целиком — признак сильнее фрагментов" in out
+    # оба ниже порога: расхождения нет
+    out = flat(cli(capsys, "classify", write_doc(tmp_path, "human.md", [HUMAN_PARAGRAPH] * 4))[1])
+    assert "Все фрагменты ниже порога." in out and "Вероятность по тексту целиком" not in out
+
+
+def test_scan_points_whole_read_long_text_to_fragments(
+    long_doc: str, transformer_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """модель прочитала длинный текст целиком: scan и antiplagiat говорят, что где ИИ, покажет classify"""
+    set_spec(transformer_dir, read_length=18)
+    pointer = "В каких строках модель видит ИИ, покажет проверка по фрагментам: aiw-ru classify"
+    doubt = "а низкое число не обещает, что такой текст писал человек"
+    for command in ("scan", "antiplagiat"):
+        out = flat(cli(capsys, command, long_doc)[1])
+        assert "Прочитано" not in out and "только начало" not in out
+        assert "Модель прочитала длинный текст целиком и оценила его одним числом" in out
+        assert doubt in out and pointer in out and "long.md" in out
+    # высокая вероятность по тексту целиком: путь к фрагментам есть, оговорки про низкое число нет
+    out = flat(cli(capsys, "scan", write_doc(tmp_path, "ai.md", [AI_PARAGRAPH] * 2))[1])
+    assert pointer in out and doubt not in out
+    # текст в один фрагмент: подсказки нет
+    out = flat(cli(capsys, "scan", write_doc(tmp_path, "short.md", ["ну вот"]))[1])
+    assert "Вероятность ИИ" in out and "aiw-ru classify" not in out
+
+
+def test_classify_all_points_whole_read_long_text_to_fragments(
+    long_doc: str, transformer_dir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    """classify --all без моделей, прочитавших только начало, тоже говорит про проверку по фрагментам"""
+    monkeypatch.setenv("AIW_RU_MODEL_DIR", str(transformer_dir / "нет"))
+    set_spec(transformer_dir, read_length=18)
+    out = flat(cli(capsys, "classify", "--all", long_doc)[1])
+    assert "только начало" not in out
+    assert "Модель прочитала длинный текст целиком и оценила его одним числом" in out
+    assert "а низкое число не обещает, что такой текст писал человек" in out
+    assert "по фрагментам: aiw-ru classify" in out
+
+
 def test_long_check_announces_time(long_doc: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch):
     """если проверка по фрагментам будет долгой, stderr сразу говорит, сколько ждать"""
     from aiw_ru import cli as cli_module
