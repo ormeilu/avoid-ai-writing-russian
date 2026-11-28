@@ -155,6 +155,17 @@ TWO_MEDIUM = (
 )
 # Калибровка, где «типичная длина» весит больше однообразия.
 TYPICAL_HEAVY = Model(bias=-2.0, weights=[0.3, 0.5, 2.0, 0.16, 0.15, 1.05, 1.0], threshold=0.44)
+# Абзац из двух предложений на 24 слова. Короче 30 слов MATTR не считается, и «бедный словарь» стоит на
+# постоянных 0,25, пока в абзаце не станет больше слов. Делить его на три значит дробить до 8 слов.
+SHORT_TWO = (
+    "Пекарня на углу открывается в шесть утра, и к семи хлеб уже раскупают. "
+    "Хозяйка печёт по три партии и оставляет одну буханку для соседки."
+)
+# Абзац из двух предложений на 29 слов: делить на три уже можно, словарь всё ещё постоянный.
+SHORT_SPLIT = (
+    "Лодочная станция на озере открывается в мае и сдаёт лодки до первых заморозков в октябре. "
+    "Сторож чинит вёсла по вечерам и записывает в тетрадь каждую лодку с именем гребца."
+)
 
 
 def test_zones_around_threshold():
@@ -305,6 +316,41 @@ def test_explain_punctuation_alone_needs_three_sentences():
     punctuation = contribution(TWO_LONG, "бедная пунктуация", heavy)
     assert not punctuation.enough
     assert punctuation.target == ""
+
+
+def test_explain_short_fragment_vocabulary_stays():
+    """у фрагмента короче 30 слов «бедный словарь» без новых слов не двигается: в «Хватит одного» «нет», в плане его нет"""
+    explanation = antiplagiat(SHORT_TWO, model=BORDER, explain=True).fragments[0].explain
+    assert explanation is not None
+    vocabulary = contribution(SHORT_TWO, "бедный словарь")
+    assert vocabulary.now == "меньше 30 слов, признак постоянный"
+    assert not vocabulary.enough
+    assert vocabulary.target == ""
+    assert vocabulary.goal == vocabulary.value
+    assert explanation.plan == []
+    assert not explanation.reachable
+
+
+def test_explain_short_fragment_vocabulary_not_reachable_alone():
+    """словаря короткого фрагмента хватило бы для зелёной зоны, но он не двигается: цели нет, reachable ложно"""
+    # Калибровка, при которой абзац жёлтый, а вклад словаря (0,25) больше нужного снижения логита.
+    near = Model(bias=-1.6, weights=BORDER.weights, threshold=BORDER.threshold)
+    fragment = antiplagiat(SHORT_TWO, model=near, explain=True).fragments[0]
+    assert fragment.zone == "yellow"
+    assert fragment.explain is not None
+    vocabulary = contribution(SHORT_TWO, "бедный словарь", near)
+    assert not vocabulary.enough
+    assert vocabulary.target == ""
+    assert fragment.explain.plan == []
+    assert not fragment.explain.reachable
+
+
+def test_explain_split_of_short_fragment_without_vocabulary():
+    """деление абзаца короче 30 слов не рассчитывает на словарь: без него деления и пунктуации мало"""
+    explanation = antiplagiat(SHORT_SPLIT, model=BORDER, explain=True).fragments[0].explain
+    assert explanation is not None
+    assert explanation.plan == ["слей предложения в одно: средняя длина станет 29 слов"]
+    assert not explanation.reachable
 
 
 @pytest.mark.parametrize("goal", [0.9, 0.5, 0.3, 0.1])

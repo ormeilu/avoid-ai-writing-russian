@@ -1555,7 +1555,11 @@ def explain_fragment_block(fragment: Fragment) -> None:
     )
     plan = "; ".join(explanation.plan)
     if not explanation.reachable:
-        plan += " (и этого мало: даже без всех признаков фрагмент не уходит в зелёную зону)"
+        plan = (
+            f"{plan} (и этого мало: даже без всех признаков фрагмент не уходит в зелёную зону)"
+            if plan
+            else "нет: без новых слов и ломки текста фрагмент не уходит в зелёную зону"
+        )
     facts([("Цель", Text.styled(plan, fragment.zone))])
     table(
         [
