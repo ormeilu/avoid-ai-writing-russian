@@ -120,7 +120,8 @@ class Contribution(Record):
     # Замер, от которого зависит признак: «средняя длина 19,3 слова».
     now: str
     # Значение признака, при котором фрагмент уходит в зелёную зону, если менять только этот признак.
-    # Если одного признака мало (enough = False), это значение, где признак почти ничего не добавляет.
+    # Если одного признака мало (enough = False), это пол, докуда признак ведут цели (`_floors`); у
+    # признака, который правка не сдвигает (словарь фрагмента короче 30 слов), пол равен значению.
     goal: float
     enough: bool
     # Цель в замерах, если менять только этот признак: «средняя длина не больше 12 или не меньше
@@ -143,8 +144,8 @@ class Explanation(Record):
     contributions: list[Contribution]
     # Цели нескольких признаков сразу, если одного мало; пусто у зелёного фрагмента.
     plan: list[str]
-    # План уводит фрагмент в зелёную зону; False, если не хватает даже всех признаков на нуле, а у
-    # абзаца из одного-двух предложений — и деления на три предложения и больше.
+    # План уводит фрагмент в зелёную зону; False, если не хватает даже всех признаков на их полу
+    # (`_floors`), а у абзаца из одного-двух предложений — и деления на три предложения и больше.
     reachable: bool
 
 
@@ -234,6 +235,8 @@ RICH_MATTR = 0.85
 MATTR_SPAN = 0.2
 # Номера признаков в FEATURE_NAMES, которые меняет деление абзаца на предложения.
 UNIFORMITY, TYPICAL, PUNCTUATION = 1, 2, 4
+# Номер признака «бедный словарь»: у фрагмента короче 30 слов он постоянный (`_floor`).
+VOCABULARY = 6
 
 
 def _measure(text: str, fragment_issues: list[Issue]) -> _Measures:
@@ -345,7 +348,8 @@ def _target(k: int, measures: _Measures, goal: float, sentence_count: int | None
     """Цель в замерах: при ней признак k не больше goal.
 
     sentence_count — число предложений, если абзац уже разделён по совету (`_splits`); у однообразия
-    и пунктуации абзаца из одного-двух предложений без деления цели нет, их ведёт `_splits`."""
+    и пунктуации абзаца из одного-двух предложений без деления цели нет, их ведёт `_splits`. У словаря
+    фрагмента короче 30 слов цели нет: `_floor` держит его на месте."""
     sentence_count = sentence_count or len(measures.lengths)
     if k == 0:
         allowed = goal * 3 * measures.word_count / 100
@@ -367,8 +371,6 @@ def _target(k: int, measures: _Measures, goal: float, sentence_count: int | None
     if k == 5:
         allowed_repeats = math.floor(goal * sentence_count + 1e-9)
         return "все начала разные" if allowed_repeats == 0 else f"повторов начал не больше {allowed_repeats}"
-    if measures.diversity is None:
-        return "больше 30 слов с разнообразным словарём"
     need = math.ceil((RICH_MATTR - MATTR_SPAN * goal) * 100) / 100
     return f"MATTR от {_num(need)}"
 
@@ -387,18 +389,26 @@ SPLIT_FLOOR_LENGTH = TYPICAL_LENGTH - TYPICAL_WIDTH * math.sqrt(-math.log(TYPICA
 PLAN_MIN_SHARE = 0.05
 
 
-def _floor(k: int) -> float:
-    return TYPICAL_FLOOR if k == 2 else 0
+def _floor(k: int, measures: _Measures, features: list[float]) -> float:
+    """Докуда цели ведут признак k, пока предложения не делят и не сливают.
+
+    «Типичная длина» не опускается ниже TYPICAL_FLOOR. «Бедный словарь» фрагмента короче 30 слов
+    стоит на месте: MATTR по нему не считается, и признак сдвинули бы только новые слова, а дописывать
+    текст ради оценки нельзя. Остальные признаки цели ведут до нуля."""
+    if k == TYPICAL:
+        return TYPICAL_FLOOR
+    if k == VOCABULARY and measures.diversity is None:
+        return features[k]
+    return 0
 
 
 def _floors(measures: _Measures, features: list[float]) -> list[float]:
-    """Докуда цели ведут каждый признак фрагмента.
+    """Докуда цели ведут каждый признак фрагмента (`_floor`).
 
-    «Типичная длина» не опускается ниже TYPICAL_FLOOR. В абзаце из одного предложения она без деления
-    не двигается, а в абзаце из двух снижается только слиянием в одно предложение: до признака на
-    длине всего абзаца, если слияние его снижает. Опустить среднюю длину значит разделить абзац, а
-    это цель однообразия (`_splits`)."""
-    floors = [_floor(k) for k in range(len(features))]
+    В абзаце из одного предложения «типичная длина» без деления не двигается, а в абзаце из двух
+    снижается только слиянием в одно предложение: до признака на длине всего абзаца, если слияние его
+    снижает. Опустить среднюю длину значит разделить абзац, а это цель однообразия (`_splits`)."""
+    floors = [_floor(k, measures, features) for k in range(len(features))]
     if len(measures.lengths) == 1:
         floors[TYPICAL] = features[TYPICAL]
     elif len(measures.lengths) == 2:
@@ -483,6 +493,9 @@ def explain_fragment(model: Model, measures: _Measures, threshold: float) -> Exp
     двигает и среднюю длину. Их цель — деление на столько предложений (`_splits`), после которого
     фрагмент уходит в зелёную зону; если такого нет, цели нет. В план деление идёт, только когда без
     него зелёной зоны не достать.
+
+    Словарь фрагмента короче 30 слов без новых слов не сдвинуть (`_floor`): цели у него нет, в план он
+    не идёт и достижимость не завышает.
     """
     features = _features(measures)
     weights = [model.weights[k] if k < len(model.weights) else 0 for k in range(len(features))]
@@ -569,8 +582,8 @@ def _split_plan(
 ) -> list[str]:
     """План с делением абзаца из одного-двух предложений: самое короткое деление, после которого
     зелёной зоны можно достать. После деления среднюю длину задаёт оно само, однообразие уже на нуле,
-    а остальное снижение делят приметы, канцелярит, пунктуация и словарь. Пусто, если не помогает и
-    деление."""
+    а остальное снижение делят приметы, канцелярит, пунктуация и словарь (у фрагмента короче 30 слов
+    словарь и после деления постоянный). Пусто, если не помогает и деление."""
     for split in splits:
         rest = logit_of(split.features) - target_logit
         if rest <= 0:
@@ -584,7 +597,7 @@ def _split_plan(
             ),
             key=lambda k: -weights[k] * split.features[k],
         )
-        floors = [_floor(k) for k in range(len(split.features))]
+        floors = [_floor(k, measures, split.features) for k in range(len(split.features))]
         steps, available = _shared_plan(after, split.features, weights, rest, measures, floors, split.sentences)
         if rest <= available:
             return [_split_text(split, 0), *steps]

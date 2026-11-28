@@ -437,6 +437,29 @@ def test_antiplagiat_warns_typical_prose_at_border(cli: Cli, tmp_path: Path):
     assert "ровную научную прозу" not in cli("antiplagiat", str(HUMAN_VAK), env=wide).out
 
 
+def test_antiplagiat_explain_no_plan(cli: Cli, tmp_path: Path):
+    """абзац короче 30 слов, которому без новых слов и ломки текста зелёной зоны не достать: «Цель» — «нет»"""
+    border = {"bias": -1.0, "weights": [0.3, 1.9, 0.75, 0.16, 0.15, 1.05, 1.0], "threshold": 0.44}
+    config = tmp_path / "aiw-ru.json"
+    config.write_text(
+        json.dumps({"version": 1, "model": border, "samples": [{"f": [0, 0, 1, 0, 0, 0, 0], "y": 1}]}),
+        encoding="utf-8",
+    )
+    doc = tmp_path / "абзац.md"
+    doc.write_text(
+        "Пекарня на углу открывается в шесть утра, и к семи хлеб уже раскупают. "
+        "Хозяйка печёт по три партии и оставляет одну буханку для соседки.\n",
+        encoding="utf-8",
+    )
+    r = cli("antiplagiat", "--explain", "--config", str(config), str(doc), env={"COLUMNS": "200"})
+    assert r.code == 0
+    assert re.search(
+        r"^ {2}Цель +нет: без новых слов и ломки текста фрагмент не уходит в зелёную зону *$", r.out, re.MULTILINE
+    )
+    assert re.search(r"^ {2}бедный словарь +\+0,25 +меньше 30 слов, признак постоянный +нет *$", r.out, re.MULTILINE)
+    assert "этого мало" not in r.out
+
+
 def test_validate_json(cli: Cli):
     """validate --json: поля в camelCase"""
     data = json.loads(cli("validate", "--json", HUMAN_BLOG, HUMAN_BLOG).out)
