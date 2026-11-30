@@ -109,11 +109,10 @@ ENVIRONMENTS = {
 
 def build_prompt(c: EvalCase) -> str:
     """Промпт режима inline: скилл целиком в промпте, среда — из ENVIRONMENTS, детектора нет."""
-    skills = (
-        f"{skill_text('antiplagiat')}\n\n{skill_text('avoid-ai-writing-russian')}"
-        if c["skill"] == "antiplagiat"
-        else skill_text("avoid-ai-writing-russian")
-    )
+    name = c["skill"]
+    skills = skill_text(name)
+    if name == "antiplagiat":
+        skills += f"\n\n{skill_text('avoid-ai-writing-russian')}"
     return "\n".join(
         [
             "Ниже инструкции скилла и его файлы в тегах <file>. Следуй им строго. "

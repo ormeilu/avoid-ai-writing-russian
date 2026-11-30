@@ -3,13 +3,14 @@
     aiw-ru scan [файл…] [--context РЕЖИМ] [--json | --jsonl] [--min P0|P1|P2] [--fail-above N]
     aiw-ru antiplagiat [файл] [--system СИСТЕМА] [--config ПУТЬ] [--explain] [--json | --jsonl]
     aiw-ru validate ИСХОДНЫЙ ИСПРАВЛЕННЫЙ [--context РЕЖИМ] [--marked ФАЙЛ] [--json]
+    aiw-ru facts check ИСХОДНИК РЕЕСТР [--new ТЕКСТ] [--json]
     aiw-ru calibrate --doc ФАЙЛ (--marked ФАЙЛ | --share ДОЛЯ) [--doc … ] [--system СИСТЕМА] [--config ПУТЬ]
     aiw-ru judge [файл] | judge score ФАЙЛ --answers ФАЙЛ [--answers …] [--marked ФАЙЛ] [--json]
     aiw-ru classify [файл…] [--json | --jsonl]
     aiw-ru models [install]
     aiw-ru --version
 
-Коды выхода: 0 — успех; 1 — validate нашёл повреждения или scan с --fail-above
+Коды выхода: 0 — успех; 1 — validate или facts check нашёл нарушения либо scan с --fail-above
 превысил порог; 2 — ошибка использования или ввода-вывода, нет нужной модели.
 """
 
@@ -38,6 +39,7 @@ from rich.table import Table
 from rich.text import Text
 
 from aiw_ru import __version__, calibration, models, skills
+from aiw_ru import facts as fact_registry
 from aiw_ru.antiplagiat import (
     DEFAULT_MODEL,
     FEATURE_NAMES,
@@ -77,6 +79,7 @@ USAGE_COMMANDS = """aiw-ru — приметы ИИ-стиля в русском 
   validate ИСХОДНЫЙ НОВЫЙ      проверить, что правка не повредила код, числа, цитаты, ссылки,
                                не сняла оговорки и не добавила имён, чисел и дат; с --marked
                                ещё и назвать абзацы под красной подсветкой отчёта без правки
+  facts check ИСХОДНИК РЕЕСТР сверить реестр JSON с исходником, а с --new ещё и черновик с реестром
   calibrate --doc Ф --marked Ф подстроить модель antiplagiat под ваши отчёты: документ и файл
                                с фрагментами, которые отчёт подсветил как ИИ (текст через пустую
                                строку или тепловая карта в JSON: из неё берутся красные фрагменты;
@@ -126,7 +129,7 @@ class Option:
     repeatable: tuple[str, ...] = ()
 
 
-COMMANDS = ("scan", "antiplagiat", "validate", "calibrate", "judge", "classify", "models", "skill")
+COMMANDS = ("scan", "antiplagiat", "validate", "facts", "calibrate", "judge", "classify", "models", "skill")
 WITH_MODEL = ("scan", "antiplagiat", "classify")
 OPTIONS: tuple[Option, ...] = (
     Option(
@@ -140,7 +143,7 @@ OPTIONS: tuple[Option, ...] = (
         ("--json",),
         "",
         tuple(command for command in COMMANDS if command != "calibrate"),
-        "вывод в JSON; у отчётов scan, antiplagiat, classify, validate и judge score есть поле meta: "
+        "вывод в JSON; у отчётов scan, antiplagiat, classify, validate, facts check и judge score есть поле meta: "
         "версия схемы, версия aiw-ru и отпечаток калибровки",
         scope="все команды, кроме calibrate",
     ),
@@ -234,6 +237,7 @@ OPTIONS: tuple[Option, ...] = (
     Option(("--all",), "", ("classify",), "вероятности всех установленных моделей рядом"),
     Option(("--no-fragments",), "", ("classify",), "только вероятность по началу текста, без фрагментов"),
     Option(("--max-fragments",), "N", ("classify",), "проверить не больше N первых фрагментов (0 — все)"),
+    Option(("--new",), "ФАЙЛ", ("facts",), "черновик для сверки с подтверждёнными фактами"),
     Option(("-h", "--help"), "", (), "справка"),
     Option(("--version",), "", (), "версия aiw-ru"),
 )
@@ -329,6 +333,7 @@ class Args:
     # judge score: файлы с ответами судьи (по одному на прогон); judge score и validate: разметка отчёта.
     answers: list[str] = field(default_factory=list)
     judge_marked: str | None = None
+    new_draft: str | None = None
     help: bool = False
     version: bool = False
 
@@ -360,6 +365,9 @@ def parse(argv: list[str]) -> Args:
             args.json = True
         elif arg == "--jsonl":
             args.jsonl = True
+        elif arg == "--new":
+            args.new_draft = need(i, arg)
+            i += 1
         elif arg == "--no-model":
             args.no_model = True
         elif arg == "--explain":
@@ -1587,6 +1595,33 @@ VALIDATE_SCOPE = (
 )
 
 
+def cmd_facts(a: Args) -> int:
+    if len(a.files) != 3 or a.files[0] != "check":
+        raise UsageError("нужно: facts check ИСХОДНИК РЕЕСТР [--new ТЕКСТ]")
+    if [*a.files[1:], a.new_draft].count("-") > 1:
+        raise UsageError("facts check: stdin можно прочитать только один раз")
+    try:
+        registry = fact_registry.Registry.model_validate_json(read(a.files[2]))
+    except ValidationError as error:
+        details = "; ".join(
+            f"{'.'.join(map(str, issue['loc'])) or 'JSON'}: {issue['msg']}"
+            for issue in error.errors(include_input=False, include_url=False, include_context=False)
+        )
+        raise UsageError(f"реестр {a.files[2]}: {details}") from None
+    result = fact_registry.check(read(a.files[1]), registry, read(a.new_draft) if a.new_draft is not None else None)
+    if a.json:
+        sys.stdout.write(dump({**result.to_dict(), "meta": meta()}) + "\n")
+    else:
+        out("Автоматическая сверка пройдена." if result.ok else "Автоматическая сверка нашла нарушения.")
+        for label, findings in (("Нарушение", result.violations), ("Предупреждение", result.warnings)):
+            for finding in findings:
+                where = f" {finding.fact_id}" if finding.fact_id else ""
+                if finding.line is not None:
+                    where += f", строка {finding.line}"
+                out(f"{label}{where}: {finding.detail}")
+    return 0 if result.ok else 1
+
+
 def cmd_validate(a: Args) -> int:
     if len(a.files) != 2:
         raise UsageError("validate ждёт два файла: исходный и исправленный")
@@ -2212,6 +2247,7 @@ def main(argv: list[str]) -> int:
             "scan": cmd_scan,
             "antiplagiat": cmd_antiplagiat,
             "validate": cmd_validate,
+            "facts": cmd_facts,
             "calibrate": cmd_calibrate,
             "judge": cmd_judge,
             "classify": cmd_classify,

@@ -111,6 +111,203 @@ def rows(out: str) -> list[dict[str, Any]]:
 # ─── команды ────────────────────────────────────────────────────────────
 
 
+def test_facts_check_accepts_a_confirmed_registry(cli: Cli, tmp_path: Path):
+    source = tmp_path / "source.md"
+    registry = tmp_path / "registry.json"
+    source.write_text("# Опыт\n\nВ опыте было около 12 шаров.\n", encoding="utf-8")
+    registry.write_text(
+        json.dumps(
+            {
+                "facts": [
+                    {
+                        "id": "F1",
+                        "section": "Опыт",
+                        "evidence": "В опыте было около 12 шаров.",
+                        "fact": "В опыте было около 12 шаров.",
+                        "kind": "данные",
+                        "origin": "данные автора",
+                        "status": "confirmed",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = cli("facts", "check", str(source), str(registry), "--new", str(source), "--json")
+    assert result.code == 0, result.err
+    report = json.loads(result.out)
+    assert report["ok"] and report["violations"] == [] and report["warnings"] == []
+
+
+def sample_fact(sentence: str, **fields: str | list[str]) -> dict[str, str | list[str]]:
+    return {
+        "id": "F1",
+        "section": "Опыт",
+        "evidence": sentence,
+        "fact": sentence,
+        "kind": "данные",
+        "origin": "данные автора",
+        "status": "confirmed",
+        **fields,
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "registry", "draft", "expected"),
+    [
+        ("\n", [], None, {"empty-source"}),
+        ("В опыте было 3 шара.", [], None, {"coverage", "source-number"}),
+        ("Было 3 шара.", [sample_fact("Было 3 куба.")], None, {"evidence", "coverage"}),
+        ("Было 3 шара. Было 3 шара.", [sample_fact("Было 3 шара.")], None, {"coverage"}),
+        ("Было 3 шара. Было 3 шара.", [sample_fact("Было 3 шара.", also=["Было 3 шара."])], None, set()),
+        ("7. Было 3 шара.\n\nТаблица 9. Подпись.", [sample_fact("Было 3 шара.")], None, set()),
+        ("Было 3 шара.", [sample_fact("Было 3 шара.", fact="Было 4 шара.")], None, {"fact-number", "source-number"}),
+        ("Было 3 шара.", [sample_fact("Было 3 шара.", status="pending")], "Было 3 шара.", {"unconfirmed"}),
+        ("Было 3 шара.", [sample_fact("Было 3 шара.")], "\n", {"empty-draft"}),
+        (
+            "В опыте было около 3 шаров.",
+            [sample_fact("В опыте было около 3 шаров.")],
+            "В опыте по ГОСТ было 4 шара.",
+            {"имя", "оговорка", "missing-number", "new-number"},
+        ),
+        (
+            "Было 3 шара.",
+            [
+                sample_fact(
+                    "Было 3 шара.",
+                    fact="Было 5 шаров.",
+                    status="corrected",
+                    previous="Было 3 шара.",
+                    author_note="По журналу было 5 шаров.",
+                )
+            ],
+            "Было 5 шаров.",
+            set(),
+        ),
+        (
+            "Было 3 шара. Второй опыт дал 19 кубов.",
+            [sample_fact("Было 3 шара."), sample_fact("Второй опыт дал 19 кубов.", id="F2", status="removed")],
+            "Было 3 шара, а второй опыт дал 19 кубов.",
+            {"new-number"},
+        ),
+        (
+            "Отклонение составило −1,5 мм.",
+            [sample_fact("Отклонение составило −1,5 мм.")],
+            "Отклонение составило 1,5 мм.",
+            {"missing-number", "new-number"},
+        ),
+        (
+            "Было 3 шара.",
+            [sample_fact("Было 3 шара.")],
+            "Было 3 шара.\n| Предмет | Количество |\n| --- | --- |\n| Кубы | 19 |",
+            {"new-number"},
+        ),
+        (
+            "Опыт длился 3-5 минут.",
+            [sample_fact("Опыт длился 3-5 минут.")],
+            "Опыт длился от 3 до 5 минут.",
+            set(),
+        ),
+        (
+            "Диапазон от −5 до −3 мм.",
+            [sample_fact("Диапазон от −5 до −3 мм.")],
+            "Диапазон −5–−3 мм.",
+            set(),
+        ),
+        (
+            "Температуру измеряли.",
+            [sample_fact("Температуру измеряли.")],
+            "Температуру измеряли. Доверительный интервал составил [10, 20] °C.",
+            {"new-number"},
+        ),
+        (
+            "Доверительный интервал составил [10, 20] °C.",
+            [sample_fact("Доверительный интервал составил [10, 20] °C.", fact="Доверительный интервал измерили.")],
+            None,
+            {"source-number"},
+        ),
+        (
+            "Доверительный интервал составил [10,20] °C.",
+            [sample_fact("Доверительный интервал составил [10,20] °C.", fact="Интервал от 10 до 20 °C.")],
+            "Интервал от 10 до 20 °C.",
+            set(),
+        ),
+        (
+            "# Было 3 шара.\n\nБыло 3 шара.",
+            [sample_fact("Было 3 шара.")],
+            None,
+            set(),
+        ),
+        (
+            "Погрешность не превысила 3 мм.",
+            [sample_fact("Погрешность не превысила 3 мм."), sample_fact("превысила 3 мм.", id="F2")],
+            None,
+            {"evidence"},
+        ),
+        (
+            "Было 3 шара.",
+            [sample_fact("Было 3 шара.")],
+            "| Предмет | Количество |\n| --- | --- |\n| Шары | 3 |",
+            set(),
+        ),
+        (
+            "Было 3 шара.",
+            [sample_fact("Было 3 шара.", also=["Было 3 шара."])],
+            None,
+            {"evidence"},
+        ),
+    ],
+)
+def test_facts_check_reports_failures(
+    cli: Cli,
+    tmp_path: Path,
+    source: str,
+    registry: list[dict[str, str | list[str]]],
+    draft: str | None,
+    expected: set[str],
+):
+    path = tmp_path / "registry.json"
+    path.write_text(json.dumps({"facts": registry}), encoding="utf-8")
+    draft_path = tmp_path / "draft.md"
+    if draft is not None:
+        draft_path.write_text(draft, encoding="utf-8")
+    args = ["facts", "check", "-", str(path), "--json", *(["--new", str(draft_path)] if draft is not None else [])]
+    result = cli(*args, stdin=source)
+    assert result.code == (1 if expected else 0), result.out or result.err
+    assert {item["kind"] for item in json.loads(result.out)["violations"]} == expected
+    assert cli(*args, stdin=source).out == result.out
+
+
+def test_facts_check_warns_about_number_from_adjacent_quote(cli: Cli, tmp_path: Path):
+    path = tmp_path / "registry.json"
+    path.write_text(
+        json.dumps(
+            {
+                "facts": [
+                    sample_fact("Этот режим дал лучший результат.", fact="Режим с 3 шарами дал лучший результат.")
+                ],
+                "discarded": [{"evidence": "В режиме было 3 шара.", "reason": "повтор"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = cli(
+        "facts", "check", "-", str(path), "--json", stdin="В режиме было 3 шара. Этот режим дал лучший результат."
+    )
+    assert result.code == 0
+    assert [(item["kind"], item["factId"]) for item in json.loads(result.out)["warnings"]] == [("fact-number", "F1")]
+
+
+def test_facts_check_rejects_duplicate_ids_and_bad_invocations(cli: Cli, tmp_path: Path):
+    path = tmp_path / "registry.json"
+    fact = sample_fact("Было 3 шара.")
+    path.write_text(json.dumps({"facts": [fact, fact]}), encoding="utf-8")
+    bad = cli("facts", "check", "-", str(path), "--json", stdin="Было 3 шара.")
+    assert bad.code == 2 and "id повторяется: F1" in bad.err and not bad.out
+    for args in [("facts",), ("facts", "export"), ("facts", "check", "-", "-"), ("scan", "--new", "file")]:
+        assert cli(*args).code == 2
+
+
 def test_scan_file(cli: Cli):
     """scan файла"""
     r = cli("scan", AI_BLOG)
@@ -1015,7 +1212,7 @@ def test_skill_lists_skills(cli: Cli):
     assert r.out.index("avoid-ai-writing-russian") < r.out.index("antiplagiat")
     assert "aiw-ru skill ИМЯ" in r.out
     data = json.loads(cli("skill", "--json").out)
-    assert [s["name"] for s in data] == ["avoid-ai-writing-russian", "antiplagiat"]
+    assert [s["name"] for s in data] == ["avoid-ai-writing-russian", "antiplagiat", "rewrite-from-facts"]
     assert data[0]["files"] == [
         f"references/{n}.md"
         for n in (
@@ -1374,12 +1571,17 @@ FLAG_VALUES = {
     "--answers": "r1.txt",
     "--marked": "m.txt",
     "--doc": "d.md",
+    "--new": "draft.md",
     "--share": "10",
     "--report-date": "2026-11-05",
     "--system-version": "5.0",
 }
 # Параметры, которые относятся к предыдущему --doc у calibrate.
 AFTER_DOC = ("--marked", "--share", "--report-date", "--system-version")
+
+
+def test_option_examples_follow_parameter_table():
+    assert set(FLAG_VALUES) == {option.flags[-1] for option in cli_module.OPTIONS if option.metavar}
 
 
 def option_argv(command: str, flag: str) -> list[str]:

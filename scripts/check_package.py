@@ -5,7 +5,7 @@
 
 Wheel ставится в одноразовое окружение (`uv run --isolated --no-project --with ПУТЬ`), а команды
 запускаются из пустой временной папки: так пакет не подхватит модули и скиллы из рабочей копии.
-Проверяется: `--version`, `scan` и `validate` на выдуманном тексте, каждый файл каждого скилла через
+Проверяется: `--version`, `scan`, `validate` и `facts check` на выдуманном тексте, каждый файл каждого скилла через
 `aiw-ru skill`, что `aiw_ru` загружен не из рабочей копии и что пакеты extra `ml` и обучения не
 стоят. Код выхода 1 и список провалов, если что-то не так.
 """
@@ -73,6 +73,23 @@ def check(wheel: Path, runner: Runner = run) -> list[str]:
         validate = aiw("validate", "--json", "before.md", "after.md")
         if expect("validate", validate) and "ok" not in json.loads(validate.out):
             failures.append("validate: в JSON нет поля ok")
+        registry = {
+            "facts": [
+                {
+                    "id": "F1",
+                    "section": "Введение",
+                    "evidence": TEXT,
+                    "fact": EDITED,
+                    "kind": "утверждение",
+                    "origin": "данные автора",
+                    "status": "confirmed",
+                }
+            ],
+        }
+        (folder / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+        checked = aiw("facts", "check", "before.md", "registry.json", "--new", "after.md", "--json")
+        if expect("facts check", checked) and not json.loads(checked.out).get("ok"):
+            failures.append("facts check: сверка реестра не пройдена")
         listed = aiw("skill", "--json")
         if expect("skill --json", listed):
             skills = json.loads(listed.out)

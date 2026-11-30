@@ -54,6 +54,12 @@ def test_same_version_everywhere() -> None:
     assert VERSION.match(found[0].version or "")
 
 
+def test_all_skills_participate_in_version_updates() -> None:
+    assert {item.file for item in SITES if item.file.endswith("/SKILL.md")} == {
+        path.relative_to(ROOT).as_posix() for path in (ROOT / "skills").glob("*/SKILL.md")
+    }
+
+
 def test_lock_has_project_version() -> None:
     """uv.lock хранит ту же версию проекта"""
     assert lock_version() == read_versions()[0].version

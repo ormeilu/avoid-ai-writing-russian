@@ -54,6 +54,19 @@ class Issue(Record):
     style_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
+class FactFinding(Record):
+    kind: str
+    detail: str
+    fact_id: str | None = None
+    line: int | None = None
+
+
+class FactsResult(Record):
+    ok: bool
+    violations: list[FactFinding]
+    warnings: list[FactFinding]
+
+
 class Stats(Record):
     words: int
     sentences: int

@@ -766,6 +766,16 @@ def _check_names(before_prepared: Prepared, after_prepared: Prepared, violations
     violations.extend(Violation(kind="имя", detail=f"появилось: {name}") for name in added[:LIMIT])
 
 
+def check_fact_wording(before: str, after: str, approved_notes: str) -> tuple[list[Violation], list[Violation]]:
+    """Для переписи сверяет имена и оговорки без проверки структуры и оценки стиля."""
+    source, draft = prepare(before), prepare(after)
+    violations: list[Violation] = []
+    warnings: list[Violation] = []
+    _check_hedges(source, draft, [], violations, warnings)
+    _check_names(prepare(f"{before}\n\n{approved_notes}") if approved_notes else source, draft, violations)
+    return violations, warnings
+
+
 def _values(text: str) -> set[float]:
     values: set[float] = set()
     for number in _numbers(text):

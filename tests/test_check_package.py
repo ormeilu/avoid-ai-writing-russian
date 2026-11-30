@@ -33,7 +33,7 @@ class FakeRunner:
             return Result(0, json.dumps(SKILLS), "")
         if command[1:2] == ["scan"]:
             return Result(0, json.dumps({"issues": [{"type": "lets"}]}), "")
-        if command[1:2] == ["validate"]:
+        if command[1] in {"validate", "facts"}:
             return Result(0, json.dumps({"ok": True}), "")
         return Result(0, "текст", "")
 
@@ -44,6 +44,7 @@ def test_good_wheel_passes(tmp_path: Path):
     assert check(tmp_path / "aiw_ru.whl", runner) == []
     commands = [argv[argv.index("--with") + 2 :] for argv in runner.calls]
     assert ["aiw-ru", "skill", "antiplagiat", "references/domate.md"] in commands
+    assert ["aiw-ru", "facts", "check", "before.md", "registry.json", "--new", "after.md", "--json"] in commands
 
 
 @pytest.mark.parametrize(

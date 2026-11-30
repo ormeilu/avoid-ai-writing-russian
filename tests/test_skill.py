@@ -35,7 +35,7 @@ PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 AI_VAK = ROOT / "tests" / "fixtures" / "corpus" / "ai" / "vak.md"
 
 # Вызов детектора из скилла: `uv run --project ../.. aiw-ru КОМАНДА …`, путь от папки скилла.
-INVOCATION_RE = re.compile(r"^uv run --project (\S+)((?: --[a-z-]+(?: [a-z]+)?)*) aiw-ru (.+)$", re.MULTILINE)
+INVOCATION_RE = re.compile(r"^[ \t]*uv run --project (\S+)((?: --[a-z-]+(?: [a-z]+)?)*) aiw-ru (.+)$", re.MULTILINE)
 # Флаги uv в вызовах скилла: модель ставится только через extra ml, групп разработки нет.
 UV_FLAGS = {"--extra ml"}
 # Команды из справки CLI: строки раздела «Команды:» вида `  scan [файл…]   …`.
@@ -99,8 +99,8 @@ SKILL_DIRS = sorted(d.name for d in SKILLS.iterdir() if (d / "SKILL.md").exists(
 
 
 def test_skills_found():
-    """оба скилла на месте"""
-    assert SKILL_DIRS == ["antiplagiat", "avoid-ai-writing-russian"]
+    """основной скилл и два под-скилла на месте"""
+    assert SKILL_DIRS == ["antiplagiat", "avoid-ai-writing-russian", "rewrite-from-facts"]
 
 
 # ─── каждый скилл ───────────────────────────────────────────────────────
@@ -196,7 +196,7 @@ def test_skill_invocations_point_at_this_package():
     """проект из вызовов объявляет команду aiw-ru"""
     assert PYPROJECT["project"]["scripts"]["aiw-ru"] == "aiw_ru.cli:run"
     used = {m[3].split()[0] for d in SKILL_DIRS for m in INVOCATION_RE.finditer(read(SKILLS / d / "SKILL.md"))}
-    assert used == {"scan", "validate", "antiplagiat", "calibrate", "models", "classify"}
+    assert used == {"scan", "validate", "antiplagiat", "calibrate", "models", "classify", "facts"}
     assert used <= COMMANDS
 
 
@@ -748,7 +748,7 @@ def test_manifest_names_both_checkers(path: str):
         if "interface" in data:
             texts.append(data["interface"]["longDescription"])
     for text in texts:
-        for name in ("Антиплагиат", "antiplagiat.ru", "Думейт", "domate.ru"):
+        for name in ("Антиплагиат", "antiplagiat.ru", "Думейт", "domate.ru", "rewrite-from-facts"):
             assert name in text, (path, text)
 
 

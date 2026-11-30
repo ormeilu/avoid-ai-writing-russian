@@ -10,7 +10,7 @@
     {
       "name": "avoid-ai-writing-russian",
       "source": "./",
-      "description": "Аудит и правка русских текстов от ИИ-стиля; под-скилл antiplagiat для «Антиплагиата» (antiplagiat.ru) и «Думейта» (domate.ru).",
+      "description": "Аудит и правка русских текстов от ИИ-стиля; под-скилл antiplagiat для «Антиплагиата» (antiplagiat.ru) и «Думейта» (domate.ru). Под-скилл rewrite-from-facts собирает статью по подтверждённым фактам.",
       "category": "productivity",
       "keywords": [
         "russian",
@@ -50,7 +50,7 @@
     }
   ],
   "metadata": {
-    "description": "Русская адаптация avoid-ai-writing: чистка ИИ-стиля и подготовка к «Антиплагиату» (antiplagiat.ru) и «Думейту» (domate.ru).",
+    "description": "Русская адаптация avoid-ai-writing: чистка ИИ-стиля и подготовка к «Антиплагиату» (antiplagiat.ru) и «Думейту» (domate.ru). Под-скилл rewrite-from-facts собирает статью по подтверждённым фактам.",
     "version": "2.11.1"
   }
 }
