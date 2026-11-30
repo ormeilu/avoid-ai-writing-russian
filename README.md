@@ -25,6 +25,7 @@
 - [Установка](#установка)
 - [Как пользоваться](#как-пользоваться)
 - [Под-скилл antiplagiat](#под-скилл-antiplagiat)
+- [Под-скилл rewrite-from-facts](#под-скилл-rewrite-from-facts)
 - [Детектор](#детектор)
 - [Что ловит каталог](#что-ловит-каталог)
 - [Ограничения](#ограничения)
@@ -66,13 +67,13 @@ claude plugin marketplace add ormeilu/avoid-ai-writing-russian
 claude plugin install avoid-ai-writing-russian@avoid-ai-writing-russian
 ```
 
-Плагин ставит оба скилла, `avoid-ai-writing-russian` и `antiplagiat`, вместе с детектором. Детектору нужен [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Плагин ставит `avoid-ai-writing-russian`, `antiplagiat` и `rewrite-from-facts` вместе с детектором. Детектору нужен [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ### Kimi Code, pi, Hermes и DeepSeek Harness
 
 Во всех четырёх средах ставится весь репозиторий: скиллы ссылаются друг на друга, а детектор лежит в корне. Манифесты (`.kimi-plugin/plugin.json`, `package.json`, `plugin.json`) указывают на ту же папку `skills/`.
 
-Kimi Code: внутри сессии `kimi` выполните команду ниже, подтвердите установку стороннего плагина и перезапустите сессию через `/reload`. Скиллы появятся как `avoid-ai-writing-russian:avoid-ai-writing-russian` и `avoid-ai-writing-russian:antiplagiat`.
+Kimi Code: внутри сессии `kimi` выполните команду ниже, подтвердите установку стороннего плагина и перезапустите сессию через `/reload`. Скиллы появятся с префиксом `avoid-ai-writing-russian:`, например `avoid-ai-writing-russian:rewrite-from-facts`.
 
 ```text
 /plugins install https://github.com/ormeilu/avoid-ai-writing-russian
@@ -104,6 +105,10 @@ ln -s ~/src/avoid-ai-writing-russian/skills/avoid-ai-writing-russian ~/.dsh/skil
 ln -s ~/src/avoid-ai-writing-russian/skills/antiplagiat ~/.dsh/skills/antiplagiat
 ```
 
+```bash
+ln -s ~/src/avoid-ai-writing-russian/skills/rewrite-from-facts ~/.dsh/skills/rewrite-from-facts
+```
+
 Папку `~/.agents/skills/` читают ещё pi и Codex: ссылки там подхватят все три агента сразу.
 
 ### Claude Code, Codex и другие агенты: папка скилла
@@ -120,6 +125,10 @@ ln -s ~/src/avoid-ai-writing-russian/skills/avoid-ai-writing-russian ~/.claude/s
 
 ```bash
 ln -s ~/src/avoid-ai-writing-russian/skills/antiplagiat ~/.claude/skills/antiplagiat
+```
+
+```bash
+ln -s ~/src/avoid-ai-writing-russian/skills/rewrite-from-facts ~/.claude/skills/rewrite-from-facts
 ```
 
 Для Codex используйте `~/.codex/skills/` или `~/.agents/skills/`, для Cursor — правила проекта. Агентам без поддержки SKILL.md можно передать как инструкцию текст `SKILL.md`, а файлы каталога из `references/` давать по мере надобности: в SKILL.md есть таблица, какой файл открывать для какой находки.
@@ -222,6 +231,16 @@ aiw-ru models install
 На обзорной статье в 2600 слов правка 27 красных абзацев снизила долю ИИ в «Думейте» с 38 до 10 %, оригинальность не изменилась. На реферате два прохода по красным абзацам дали 42,72 → 9,38 → 0 %. Неразрывные пробелы процент не двигали ни там, ни там: снижала его правка каждого красного абзаца, даже лёгкая. Это два документа одного автора и одна версия детектора; цифры и ограничения — в [docs/domate.md](docs/domate.md).
 
 Скилл работает с вашим собственным текстом. Заимствования он помогает оформить как цитирования (кавычки и ссылка на источник), чтобы система засчитала их законно. Маскировать чужой текст перефразированием, синонимайзером или подменой символов он не будет: это выдача чужой работы за свою, а не спор с плохим детектором.
+
+## Под-скилл rewrite-from-facts
+
+Подходит, если научную статью нужно собрать заново. Агент выписывает утверждения с цитатами из исходника, автор проверяет их и утверждает план. Новый черновик пишется по подтверждённым фактам без исходной статьи. Отдельная сверка ищет пропуски, подмены и утверждения без опоры на реестр.
+
+```bash
+aiw-ru facts check исходник.md реестр.json --new черновик.md
+```
+
+Команда сверяет выдержки и числа, отмечает новые имена и снятые оговорки. Без `--new` она проверяет только реестр. Формат реестра и ограничения команды описаны в [справке](skills/rewrite-from-facts/references/registry.md). Код `0` не подтверждает смысл и не предсказывает оценку внешней системы.
 
 ## Детектор
 

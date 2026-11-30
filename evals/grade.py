@@ -44,7 +44,7 @@ class Checks(TypedDict, total=False):
 
 class EvalCase(TypedDict):
     id: str
-    skill: Literal["avoid-ai-writing-russian", "antiplagiat"]
+    skill: Literal["avoid-ai-writing-russian", "antiplagiat", "rewrite-from-facts"]
     request: str
     input: str
     checks: Checks

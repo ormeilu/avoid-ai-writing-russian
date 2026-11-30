@@ -3,7 +3,7 @@
 Пример учит сильнее инструкции: если в «после» появилась цифра, имя или месяц,
 которых не было в «до», модель усвоит, что так можно. Поэтому пары «до → после»
 из файлов скилла и эталонные ответы из evals/golden проверяются той же сверкой
-фактов, что и правка пользователя (`aiw-ru validate`). Плохие эталоны (*.bad.md),
+фактов, что и правка пользователя (`aiw-ru validate`, для переписи — `aiw-ru facts check`). Плохие эталоны (*.bad.md),
 наоборот, должны на ней падать.
 """
 
@@ -17,6 +17,7 @@ import pytest
 from grade import extract_final
 
 from aiw_ru import validate
+from aiw_ru.facts import Registry, check
 
 ROOT = Path(__file__).parent.parent
 SKILLS = ROOT / "skills"
@@ -80,6 +81,12 @@ BAD = sorted(p.name for p in GOLDEN.glob("*.bad.md"))
 def test_golden_answer_adds_no_facts(name: str):
     """эталонный ответ не добавляет фактов к исходнику сценария"""
     case = CASES[name.removesuffix(".md")]
+    if case["skill"] == "rewrite-from-facts":
+        registry = Registry.model_validate_json(case["input"])
+        source = "\n\n".join(fact.evidence for fact in registry.facts)
+        result = check(source, registry, final_text(name))
+        assert result.violations == result.warnings == []
+        return
     assert facts(case["input"], final_text(name)) == []
 
 

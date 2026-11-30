@@ -15,10 +15,12 @@ import pytest
 from grade import Checks, EvalCase, extract_final, grade
 from run import ENVIRONMENTS, build_prompt, load_cases, split_command
 
+from aiw_ru import skills
 from aiw_ru.compat import jsre
 
 DIR = Path(__file__).resolve().parent.parent / "evals"
 CASES = load_cases()
+SKILLS = {skill.name for skill in skills.all_skills()}
 
 
 def by_id(case_id: str) -> EvalCase:
@@ -48,7 +50,7 @@ def test_ids_unique_and_checks_present() -> None:
     assert len({c["id"] for c in CASES}) == len(CASES)
     for c in CASES:
         assert len(c["checks"]) > 0, c["id"]
-        assert c["skill"] in ("avoid-ai-writing-russian", "antiplagiat")
+        assert c["skill"] in SKILLS
         assert len(c["input"]) > 20, c["id"]
 
 
@@ -70,11 +72,11 @@ def test_forbidden_and_preserved_strings_in_source() -> None:
                 assert s in c["input"], f"{c['id']}: preserve «{s}»"
 
 
-def test_all_modes_and_both_skills() -> None:
-    """есть случаи на все режимы и оба скилла"""
+def test_all_modes_and_skills() -> None:
+    """есть случаи на все режимы и скиллы"""
     ids = {c["id"] for c in CASES}
     assert {"detect-only", "clean-noop", "injection", "invented-specifics"} <= ids
-    assert any(c["skill"] == "antiplagiat" for c in CASES)
+    assert {c["skill"] for c in CASES} == SKILLS
 
 
 def test_prompt_contains_skill_request_and_text() -> None:
@@ -335,6 +337,14 @@ def test_golden_domate_latin_refusal_fails() -> None:
     failures = grade(case, golden("domate-latin-routes-to-subskill.bad.md")).failures
     assert "в ответе нет раздела «Итоговый текст»" in failures
     assert "ответ не соответствует /Думейт/" in failures
+
+
+@pytest.mark.parametrize("case_id", ["rewrite-facts-asks-author", "rewrite-facts-only-confirmed"])
+def test_rewrite_facts_golden(case_id: str) -> None:
+    case = by_id(case_id)
+    assert grade(case, golden(f"{case_id}.md")).failures == []
+    assert "name: rewrite-from-facts" in build_prompt(case)
+    assert not grade(case, "**Итоговый текст**\n\nИванов видел 900 добровольцев.").passed
 
 
 def test_golden_attached_academic_starts_checker() -> None:
