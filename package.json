@@ -2,8 +2,8 @@
   "name": "avoid-ai-writing-russian",
   "version": "2.11.1",
   "private": true,
-  "description": "Аудит и правка русских текстов от ИИ-стиля; под-скилл antiplagiat. Пакет скиллов для pi.",
-  "keywords": ["pi-package", "agent-skills", "russian", "writing", "antiplagiat"],
+  "description": "Аудит и правка русских текстов от ИИ-стиля; под-скилл antiplagiat для «Антиплагиата» (antiplagiat.ru) и «Думейта» (domate.ru). Пакет скиллов для pi.",
+  "keywords": ["pi-package", "agent-skills", "russian", "writing", "antiplagiat", "domate"],
   "homepage": "https://github.com/ormeilu/avoid-ai-writing-russian",
   "repository": {
     "type": "git",

@@ -10,7 +10,7 @@
     {
       "name": "avoid-ai-writing-russian",
       "source": "./",
-      "description": "Аудит и правка русских текстов от ИИ-стиля; под-скилл antiplagiat.",
+      "description": "Аудит и правка русских текстов от ИИ-стиля; под-скилл antiplagiat для «Антиплагиата» (antiplagiat.ru) и «Думейта» (domate.ru).",
       "category": "productivity",
       "keywords": [
         "russian",
@@ -23,6 +23,8 @@
         "humanize",
         "antiplagiat",
         "антиплагиат",
+        "domate",
+        "думейт",
         "канцелярит",
         "kantselyarit",
         "calques",
@@ -44,11 +46,11 @@
       "homepage": "https://github.com/ormeilu/avoid-ai-writing-russian",
       "repository": "https://github.com/ormeilu/avoid-ai-writing-russian",
       "license": "MIT",
-      "tags": ["russian", "writing", "antiplagiat", "academic"]
+      "tags": ["russian", "writing", "antiplagiat", "domate", "academic"]
     }
   ],
   "metadata": {
-    "description": "Русская адаптация avoid-ai-writing: чистка ИИ-стиля и подготовка к «Антиплагиату».",
+    "description": "Русская адаптация avoid-ai-writing: чистка ИИ-стиля и подготовка к «Антиплагиату» (antiplagiat.ru) и «Думейту» (domate.ru).",
     "version": "2.11.1"
   }
 }

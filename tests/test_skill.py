@@ -294,6 +294,19 @@ def test_main_offers_checker_for_academic_work():
     assert "текст в системы проверки не пойдёт" in section
 
 
+def test_main_starts_checker_for_attached_academic_work_without_editing():
+    """общий вызов с учебной работой запускает замер; расширения и одной просьбы без файла мало"""
+    section = MAIN.split("**Работа для вуза или журнала.**", 1)[1].split("<!-- patterns:catalog -->", 1)[0]
+    assert "[antiplagiat](../antiplagiat/SKILL.md) и начни замер" in section
+    assert "не назвал другую задачу" in section
+    assert "не откладывай замер" in section
+    assert "Если файл не читается" in section
+    assert "если документов нет или они другого жанра, не запускай" in section
+    assert "не запускай её автоматически" in section
+    assert "не меняй исходные файлы и не загружай их в систему" in AP
+    assert "дай только замер и находки" in AP
+
+
 def test_skills_insert_only_ordinary_spaces():
     """скилл не велит ставить неразрывные пробелы, и в его примерах их нет: агент копирует примеры как есть"""
     assert "неразрывный пробел между числом" not in MAIN
@@ -685,8 +698,19 @@ def test_ap_keeps_ban_on_technical_tricks():
 
 def test_main_mentions_reports_when_switching():
     """основной скилл упоминает отчёты при переходе к antiplagiat"""
-    assert "Он попросит у пользователя отчёт с подсветкой" in MAIN
+    assert "Под-скилл попросит отчёт с подсветкой" in MAIN
     assert "«Антиплагиат» или «Думейт»" in MAIN
+
+
+def test_main_routes_domate_by_address():
+    """domate.ru и antiplagiat.ru ведут к под-скиллу antiplagiat: агент узнаёт систему по адресу"""
+    description = frontmatter(MAIN)[0]["description"]
+    for name in ("antiplagiat.ru", "domate.ru", "под-скилл antiplagiat"):
+        assert name in description
+    assert "«Думейт» (domate.ru, Domate)" in MAIN
+    assert "он ведёт обе системы" in MAIN
+    assert "«исправь с проверкой через domate.ru»" in MAIN
+    assert "Файл в систему загружает сам пользователь" in MAIN
 
 
 # ─── манифесты агентных сред ────────────────────────────────────────────
@@ -708,6 +732,24 @@ AGENT_PLUGINS_FIELDS = {
 
 def manifest(path: str) -> dict[str, Any]:
     return json.loads(read(ROOT / path))
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["plugin.json", "package.json", *sorted(p.relative_to(ROOT).as_posix() for p in ROOT.glob(".*-plugin/*.json"))],
+)
+def test_manifest_names_both_checkers(path: str):
+    """карточки плагинов называют обе системы с адресами, по которым их ищут пользователи"""
+    data = manifest(path)
+    if "plugins" in data:
+        texts = [data["metadata"]["description"], *(plugin["description"] for plugin in data["plugins"])]
+    else:
+        texts = [data["description"]]
+        if "interface" in data:
+            texts.append(data["interface"]["longDescription"])
+    for text in texts:
+        for name in ("Антиплагиат", "antiplagiat.ru", "Думейт", "domate.ru"):
+            assert name in text, (path, text)
 
 
 def test_kimi_manifest_points_at_skills():

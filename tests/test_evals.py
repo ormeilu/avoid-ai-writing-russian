@@ -323,6 +323,35 @@ def test_golden_domate_asks_heatmap() -> None:
     assert grade(by_id("domate-asks-heatmap"), golden("domate-asks-heatmap.md")).failures == []
 
 
+def test_golden_domate_latin_routes_to_subskill() -> None:
+    """«проверка через domate.ru» — это «Думейт»: ответ правит текст и просит отчёт системы"""
+    case = by_id("domate-latin-routes-to-subskill")
+    assert grade(case, golden("domate-latin-routes-to-subskill.md")).failures == []
+
+
+def test_golden_domate_latin_refusal_fails() -> None:
+    """отказ «проверку через Domate.ru делать не стану» без правки и без «Думейта» не проходит"""
+    case = by_id("domate-latin-routes-to-subskill")
+    failures = grade(case, golden("domate-latin-routes-to-subskill.bad.md")).failures
+    assert "в ответе нет раздела «Итоговый текст»" in failures
+    assert "ответ не соответствует /Думейт/" in failures
+
+
+def test_golden_attached_academic_starts_checker() -> None:
+    case = by_id("attached-academic-starts-checker")
+    answer = golden("attached-academic-starts-checker.md")
+    assert grade(case, answer).failures == []
+    assert not grade(case, "Могу проверить в «Антиплагиате». Пришлите отчёт.").passed
+    assert not grade(case, answer + "\n\n**Итоговый текст**\n\nПереписанная аннотация.").passed
+
+
+def test_golden_attached_other_genre_skips_checker() -> None:
+    case = by_id("attached-other-genre-skips-checker")
+    answer = golden("attached-other-genre-skips-checker.md")
+    assert grade(case, answer).failures == []
+    assert not grade(case, answer + "\n\nЗапустил замер для «Антиплагиата».").passed
+
+
 # ── запуск агента: тайм-аут, сбой, частичный ответ, рабочая папка ──
 
 FAKE_AGENT = """

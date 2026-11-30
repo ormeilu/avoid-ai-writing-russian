@@ -1,7 +1,7 @@
 {
   "name": "avoid-ai-writing-russian",
   "version": "2.11.1",
-  "description": "Аудит и правка русских текстов от ИИ-стиля: канцелярит, кальки, шаблонная структура. Под-скилл antiplagiat — оценка по фрагментам в духе модуля ИИ-детекции «Антиплагиата».",
+  "description": "Аудит и правка русских текстов от ИИ-стиля: канцелярит, кальки, шаблонная структура. Под-скилл antiplagiat готовит текст к проверке «Антиплагиатом» (antiplagiat.ru) и «Думейтом» (domate.ru): правка подсвеченных абзацев, оценка по фрагментам.",
   "author": {
     "name": "Ilya Lubenets",
     "email": "lubenets.ilya.igorevich@gmail.com",
@@ -21,6 +21,8 @@
     "humanize",
     "antiplagiat",
     "антиплагиат",
+    "domate",
+    "думейт",
     "канцелярит",
     "kantselyarit",
     "calques",
