@@ -1058,7 +1058,7 @@ def disagreement(sig: Signal, scan: models.ChunkScan) -> str | None:
     только если модель прочитала текст целиком: окно, которое видит лишь начало, у трансформера и
     mini-frida почти совпадает с первым фрагментом, и такого веса у этого числа нет."""
     rated = scan.rated
-    if sig.probability is None or not rated:
+    if sig.probability is None or not rated or len(rated) != scan.total:
         return None
     above = sum(chunk.above(sig.loaded.threshold) for chunk in rated)
     if not sig.ai and above >= DISAGREE_ABOVE:
@@ -1119,7 +1119,8 @@ def show_fragments(scan: models.ChunkScan, sig: Signal) -> None:
         )
         out(indented(Text.styled(summary, "red")))
     elif rated:
-        out(indented(Text.styled("Все фрагменты ниже порога.", "green")))
+        summary = "Все фрагменты ниже порога." if len(rated) == scan.total else "Все оценённые фрагменты ниже порога."
+        out(indented(Text.styled(summary, "green")))
     else:
         out(indented(Text.styled("Модель не оценила ни одного фрагмента.", "yellow")))
     differs = disagreement(sig, scan)
