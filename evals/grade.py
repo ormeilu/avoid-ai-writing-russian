@@ -13,6 +13,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from aiw_ru import analyze, validate
 from aiw_ru.compat import jsre, to_fixed, trim
+from aiw_ru.validate import LINK_TARGET_RE
 
 
 class Checks(TypedDict, total=False):
@@ -40,6 +41,8 @@ class Checks(TypedDict, total=False):
     responseLacks: list[str]
     # Регулярные выражения (без учёта регистра) для всего ответа.
     responseMatches: list[str]
+    # Регулярные выражения, которым не должен соответствовать ответ (без учёта регистра).
+    responseNotMatches: list[str]
 
 
 class EvalCase(TypedDict):
@@ -63,8 +66,8 @@ class Grade:
 
 HEAD = jsre(r"(?:^|\n)\s*(?:#{1,4}\s*|\*\*)Итоговый текст:?(?:\*\*)?:?\s*\n")
 # Следующий раздел ответа: заголовком (`## Проверка`) или жирной подписью, в том числе с текстом
-# на той же строке (`**Проверка:** один проход`).
-NEXT = jsre(r"\n\s*(?:#{1,4}\s*|\*\*)(?:Изменения|Проверка|Найдено|Оценка)(?=[:*\s]|$)")
+# на той же строке (`**Проверка:** один проход` или `**Изменения.** Убрал повторы`).
+NEXT = jsre(r"\n\s*(?:#{1,4}\s*|\*\*)(?:Изменения|Проверка|Найдено|Оценка)(?=[:.*\s]|$)")
 # Ограждение вокруг всего итога. Документ с блоком кода внутри агенты оборачивают в четыре обратные
 # кавычки и больше: закрывающее ограждение той же длины, внутренние блоки остаются.
 FENCE = jsre(r"^(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\1$")
@@ -97,7 +100,7 @@ def _norm(s: str) -> str:
 
 
 def _numbers(s: str) -> list[str]:
-    return [n.replace(",", ".", 1) for n in NUMBER.findall(s)]
+    return [n.replace(",", ".", 1) for n in NUMBER.findall(LINK_TARGET_RE.sub("", s))]
 
 
 def grade(c: EvalCase, response: str) -> Grade:
@@ -150,5 +153,10 @@ def grade(c: EvalCase, response: str) -> Grade:
     f.extend(f"в ответе лишнее: {s}" for s in ch.get("responseLacks") or [] if s in response)
     f.extend(
         f"ответ не соответствует /{p}/" for p in ch.get("responseMatches") or [] if not jsre(p, "iu").search(response)
+    )
+    f.extend(
+        f"ответ соответствует запрещённому /{p}/"
+        for p in ch.get("responseNotMatches") or []
+        if jsre(p, "iu").search(response)
     )
     return Grade(id=c["id"], passed=not f, failures=f, final=final)

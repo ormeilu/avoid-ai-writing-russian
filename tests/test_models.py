@@ -708,12 +708,17 @@ def test_classify_flags_low_beginning_with_fragments_above(
     long_doc: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
     """модель прочитала только начало: расхождение с фрагментами названо по началу текста"""
-    doc = write_doc(tmp_path, "tail.md", [HUMAN_PARAGRAPH, AI_PARAGRAPH, AI_PARAGRAPH])
+    doc = write_doc(tmp_path, "tail.md", [HUMAN_PARAGRAPH, AI_PARAGRAPH, AI_PARAGRAPH, HUMAN_PARAGRAPH])
     out = flat(cli(capsys, "classify", doc)[1])
     assert "Прочитано" in out
-    assert "Вероятность по началу текста ниже порога, а выше порога 2 фрагмента из 3." in out
+    assert "Вероятность по началу текста ниже порога, а выше порога 2 фрагмента из 4." in out
     assert "Модель прочитала только начало, а фрагменты — весь текст" in out
     assert "8–16 % человеческих документов" in out
+
+    limited = flat(cli(capsys, "classify", "--max-fragments", "3", doc)[1])
+    assert "Выше порога 2 фрагмента из 3" in limited
+    assert "проверено 3 из 4 фрагментов" in limited
+    assert "фрагменты — весь текст" not in limited
 
 
 def test_classify_flags_high_whole_text_with_fragments_below(
@@ -730,6 +735,21 @@ def test_classify_flags_high_whole_text_with_fragments_below(
     # оба ниже порога: расхождения нет
     out = flat(cli(capsys, "classify", write_doc(tmp_path, "human.md", [HUMAN_PARAGRAPH] * 4))[1])
     assert "Все фрагменты ниже порога." in out and "Вероятность по тексту целиком" not in out
+
+
+def test_classify_partial_scan_does_not_describe_all_fragments(
+    long_doc: str, transformer_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    set_spec(transformer_dir, read_length=64)
+    doc = write_doc(tmp_path, "partial.md", [HUMAN_PARAGRAPH, *[AI_PARAGRAPH] * 5])
+
+    limited = flat(cli(capsys, "classify", "--max-fragments", "1", doc)[1])
+    assert "проверено 1 из 6 фрагментов" in limited
+    assert "Все оценённые фрагменты ниже порога." in limited
+    assert "Вероятность по тексту целиком выше порога, а все фрагменты ниже." not in limited
+
+    full = flat(cli(capsys, "classify", doc)[1])
+    assert "Выше порога 5 фрагментов из 6" in full
 
 
 def test_scan_points_whole_read_long_text_to_fragments(

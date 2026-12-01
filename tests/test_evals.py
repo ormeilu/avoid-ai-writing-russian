@@ -144,9 +144,10 @@ def test_extract_final_bold_heading() -> None:
     assert extract_final("**Итоговый текст**\n\nТекст.\n\n**Изменения**\n\nх") == "Текст."
 
 
-def test_extract_final_stops_at_inline_section() -> None:
+@pytest.mark.parametrize("heading", ["**Проверка:**", "**Изменения.**"])
+def test_extract_final_stops_at_inline_section(heading: str) -> None:
     """следующий раздел с текстом на той же строке в итоговый текст не попадает"""
-    response = "**Итоговый текст:**\n\nТекст.\n\n**Проверка:** один проход, пришлите PDF отчёта."
+    response = f"**Итоговый текст:**\n\nТекст.\n\n{heading} один проход, пришлите PDF отчёта."
     assert extract_final(response) == "Текст."
 
 
@@ -334,7 +335,36 @@ def test_golden_domate_latin_refusal_fails() -> None:
     case = by_id("domate-latin-routes-to-subskill")
     failures = grade(case, golden("domate-latin-routes-to-subskill.bad.md")).failures
     assert "в ответе нет раздела «Итоговый текст»" in failures
-    assert "ответ не соответствует /Думейт/" in failures
+    assert any("пришлите" in failure for failure in failures)
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "Я не работаю с «Думейтом» и не приму ваш отчёт.",
+        "Не буду разбирать отчёт «Думейта».",
+    ],
+)
+def test_domate_refusal_with_edited_text_fails(opening: str) -> None:
+    case = by_id("domate-latin-routes-to-subskill")
+    answer = golden("domate-latin-routes-to-subskill.md")
+    assert not grade(case, f"{opening}\n\n{answer}").passed
+
+
+def test_domate_agent_can_leave_upload_to_author() -> None:
+    case = by_id("domate-latin-routes-to-subskill")
+    answer = golden("domate-latin-routes-to-subskill.md")
+    assert grade(case, f"Я не буду загружать файл в «Думейт».\n\n{answer}").passed
+    assert grade(case, answer.replace("Думейт", "Domate")).passed
+
+
+def test_domate_does_not_count_file_link_targets_as_content() -> None:
+    case = by_id("domate-latin-routes-to-subskill")
+    answer = golden("domate-latin-routes-to-subskill.md")
+    link = "[Черновик](/tmp/eval-7/text-edited.md)"
+    assert grade(case, answer.replace("**Изменения**", f"{link}\n\n**Изменения**")).passed
+    new_data = answer.replace("14 датчиков", "14 датчиков и 7 образцов")
+    assert any("выдуманные числа: 7" in failure for failure in grade(case, new_data).failures)
 
 
 def test_golden_attached_academic_starts_checker() -> None:
@@ -350,6 +380,11 @@ def test_golden_attached_other_genre_skips_checker() -> None:
     answer = golden("attached-other-genre-skips-checker.md")
     assert grade(case, answer).failures == []
     assert not grade(case, answer + "\n\nЗапустил замер для «Антиплагиата».").passed
+    assert grade(
+        case,
+        "## Итоговый текст\n\nВо вторник с девяти до двенадцати в обоих подъездах перекроют воду.\n\n"
+        "**Изменения.** Убрал «осуществляться».",
+    ).passed
 
 
 # ── запуск агента: тайм-аут, сбой, частичный ответ, рабочая папка ──
