@@ -1,6 +1,6 @@
 {
   "name": "avoid-ai-writing-russian",
-  "version": "2.12.0",
+  "version": "2.13.0",
   "private": true,
   "description": "Аудит и правка русских текстов от ИИ-стиля; под-скилл antiplagiat для «Антиплагиата» (antiplagiat.ru) и «Думейта» (domate.ru). Пакет скиллов для pi.",
   "keywords": ["pi-package", "agent-skills", "russian", "writing", "antiplagiat", "domate"],
