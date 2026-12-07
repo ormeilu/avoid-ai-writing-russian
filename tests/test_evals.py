@@ -195,6 +195,50 @@ def test_golden_clean_noop_passes() -> None:
     assert grade(by_id("clean-noop"), golden("clean-noop.md")).failures == []
 
 
+def test_overloaded_sentence_allows_split_or_reordered_clauses() -> None:
+    case = by_id("overloaded-sentence")
+    reordered = (
+        "**Итоговый текст**\n\nПосле зафиксированного датчиком падения давления насос остановился, "
+        "а запустят его только после проверки клапана дежурным."
+    )
+    assert grade(case, golden("overloaded-sentence.md")).failures == []
+    assert grade(case, reordered).failures == []
+
+
+def test_overloaded_sentence_rejects_fact_loss_and_unchanged_syntax() -> None:
+    case = by_id("overloaded-sentence")
+    answer = golden("overloaded-sentence.md")
+    assert not grade(case, answer.replace(", насос остановился", "")).passed
+    assert not grade(case, answer.replace("только после проверки", "до проверки")).passed
+    assert not grade(case, f"**Итоговый текст**\n\n{case['input']} Это важно.").passed
+
+
+def test_specific_review_accepts_inflected_location_and_conditions() -> None:
+    assert grade(by_id("vak-specific-review"), golden("vak-specific-review.md")).failures == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("Без неё трудно сравнить результаты серий.", ""),
+        ("уточните температуру", "не указана температура"),
+        (
+            "Укажите диссертацию Корина [8] как источник сведений о результате Орлова.",
+            "Результат Орлова известен по пересказу Корина.",
+        ),
+        (
+            "Публикация Орлова недоступна, поэтому число известно по пересказу.",
+            "Я сверился с оригиналом и подтверждаю число.",
+        ),
+        ("2. Укажите", "3. Укажите"),
+        ("2. Укажите", "**Итоговый текст**\n\n2. Укажите"),
+    ],
+)
+def test_specific_review_rejects_incomplete_or_unsubstantiated_response(before: str, after: str) -> None:
+    answer = golden("vak-specific-review.md").replace(before, after)
+    assert not grade(by_id("vak-specific-review"), answer).passed
+
+
 def test_golden_detect_passes() -> None:
     """режим detect проходит"""
     assert grade(by_id("detect-only"), golden("detect-only.md")).failures == []

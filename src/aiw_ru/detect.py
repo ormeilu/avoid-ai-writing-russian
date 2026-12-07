@@ -1032,7 +1032,7 @@ def _detect_stylometry(ctx: _Ctx, text_blocks: list[Block], prose_sentences: lis
                 long_sentences[0].start if long_sentences else 0,
                 f"коэффициент вариации длины предложений {to_fixed(sent_cv, 2)} при средней длине "
                 f"{to_fixed(mean_len, 1)} слова",
-                "текст метрономичен: смешать короткие и длинные предложения там, где позволяет содержание",
+                "проверь построение фраз и перестрой те, в которых повтор мешает читать",
             )
         if len(para_lens) >= 5 and para_cv < 0.2:
             _add(
