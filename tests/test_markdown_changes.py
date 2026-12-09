@@ -1,6 +1,7 @@
 """Markdown в детекторе, проверка сохранности и CLI-отчёт о правках."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -91,7 +92,8 @@ def test_scope_is_a_warning() -> None:
     assert any(w.kind == "утверждение" and "в мире" in w.detail for w in result.warnings)
 
 
-def test_validate_changes_cli(tmp_path: Path) -> None:
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1252"])
+def test_validate_changes_cli(tmp_path: Path, encoding: str) -> None:
     before, after = tmp_path / "before.md", tmp_path / "after.md"
     before.write_text("- ```text\n  pass\n  ```\n", encoding="utf-8")
     after.write_text("- ```text\n  stop\n  ```\n", encoding="utf-8")
@@ -99,8 +101,10 @@ def test_validate_changes_cli(tmp_path: Path) -> None:
         [sys.executable, "-m", "aiw_ru", "validate", str(before), str(after), "--changes", "--json"],
         capture_output=True,
         check=False,
+        env={**os.environ, "PYTHONIOENCODING": encoding, "AIW_RU_CONFIG": ""},
     )
-    assert run.returncode == 1
+    assert run.returncode == 1, run.stderr
+    assert not run.stderr
     [item] = json.loads(run.stdout)["changes"]["items"]
     assert item["protected"] is True
     assert item["before"]["line"] == 2

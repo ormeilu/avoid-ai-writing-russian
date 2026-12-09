@@ -704,9 +704,17 @@ LEGEND = "P0 — исправить сразу · P1 — исправить до
 
 def dump(value: Record | list[dict[str, Any]] | dict[str, Any], pretty: bool = True) -> str:
     data = value.to_dict() if isinstance(value, Record) else value
-    if pretty:
-        return json.dumps(data, ensure_ascii=False, indent=2)
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    indent = 2 if pretty else None
+    separators = None if pretty else (",", ":")
+    result = json.dumps(data, ensure_ascii=False, indent=indent, separators=separators)
+    encoding = sys.stdout.encoding
+    if encoding and encoding != "utf-8":
+        try:
+            result.encode(encoding)
+        except UnicodeEncodeError:
+            # В канале Windows может быть кодировка без кириллицы. Экранированный JSON читается так же.
+            return json.dumps(data, ensure_ascii=True, indent=indent, separators=separators)
+    return result
 
 
 def _decoded(binary: IO[bytes], name: str) -> Iterator[str]:
