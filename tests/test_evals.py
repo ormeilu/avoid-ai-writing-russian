@@ -52,6 +52,47 @@ def test_ids_unique_and_checks_present() -> None:
         assert len(c["input"]) > 20, c["id"]
 
 
+def test_comparison_writes_blinded_pair_and_metadata(tmp_path: Path) -> None:
+    agent = tmp_path / "fake_agent.py"
+    agent.write_text(
+        "import sys\n"
+        "prompt = sys.stdin.read()\n"
+        'if prompt.startswith("Ты независимый редактор"):\n'
+        '    assert "name: avoid-ai-writing-russian" not in prompt\n'
+        '    print(\'{"winner": "tie", "fidelity": "да", "voice": "да", "usefulness": "да"}\')\n'
+        "else:\n"
+        '    text = prompt.rsplit("<text>\\n", 1)[1].split("\\n</text>", 1)[0]\n'
+        '    print("## Итоговый текст\\n" + text)\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    result = run_evals(
+        "--compare",
+        "--case",
+        "chat-clean",
+        "--agent",
+        f'"{sys.executable}" "{agent}"',
+        "--note",
+        "только один случай",
+        "--out",
+        str(out),
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["comparison"]["note"] == "только один случай"
+    [pair] = summary["comparison"]["pairs"]
+    assert pair["winner"] == "tie"
+    assert pair["cleanChanged"] == {"skill": False, "control": False}
+    details = json.loads((out / "chat-clean.json").read_text(encoding="utf-8"))
+    assert set(details["order"].values()) == {"skill", "control"}
+
+
+def test_comparison_rejects_case_without_rewrite_output() -> None:
+    result = run_evals("--dry", "--compare", "--case", "structure-audit")
+    assert result.returncode == 2
+    assert "не входит в набор парного сравнения" in result.stderr
+
+
 def test_check_regexes_compile() -> None:
     """регулярные выражения в проверках компилируются"""
     for c in CASES:
@@ -142,6 +183,21 @@ def test_run_unknown_case() -> None:
 def test_extract_final_bold_heading() -> None:
     """жирный заголовок"""
     assert extract_final("**Итоговый текст**\n\nТекст.\n\n**Изменения**\n\nх") == "Текст."
+
+
+def test_extract_final_leaves_requested_notes_outside_the_edit() -> None:
+    response = "## Итоговый текст\n\nТекст.\n\n## Чего не хватает для ответа\n\nНужен срок."
+    assert extract_final(response) == "Текст."
+
+
+def test_extract_final_ignores_notes_after_fenced_text_and_keeps_inner_heading() -> None:
+    response = "## Итоговый текст\n\n```md\n## Изменения\nПервый выпуск.\n```\n\nПравки не нужны."
+    assert extract_final(response) == "## Изменения\nПервый выпуск."
+
+
+def test_extract_final_preserves_document_starting_with_a_code_block() -> None:
+    document = "```python\npass\n```\n\nТак запускается пример."
+    assert extract_final("## Итоговый текст\n\n" + document) == document
 
 
 @pytest.mark.parametrize("heading", ["**Проверка:**", "**Изменения.**"])

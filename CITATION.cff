@@ -73,7 +73,10 @@ references:
       - family-names: Kuprashevich
         given-names: Maksim
     collection-title: "Findings of the Association for Computational Linguistics: ACL 2026"
-    url: "https://arxiv.org/abs/2410.23728"
+    start: 4349
+    end: 4364
+    doi: "10.18653/v1/2026.findings-acl.213"
+    url: "https://aclanthology.org/2026.findings-acl.213/"
     year: 2026
   - type: conference-paper
     title: "LLMTrace: A Corpus for Classification and Fine-Grained Localization of AI-Written Text"
@@ -111,6 +114,15 @@ references:
     institution:
       name: Pangram Labs
     url: "https://arxiv.org/abs/2607.27183"
+    year: 2026
+  - type: website
+    title: "Pangram Standards and Values"
+    authors:
+      - family-names: Emi
+        given-names: Bradley
+      - family-names: Spero
+        given-names: Max
+    url: "https://www.pangram.com/standards-values"
     year: 2026
   - type: website
     title: "Wikipedia: Signs of AI writing"
@@ -168,6 +180,30 @@ references:
     repository-code: "https://github.com/blader/humanizer"
     license: MIT
   - type: software
+    title: de-slop
+    authors:
+      - alias: isatimur
+    repository-code: "https://github.com/isatimur/de-slop"
+    license: MIT
+  - type: software
+    title: markdown-it-py
+    authors:
+      - name: Executable Book Project
+    repository-code: "https://github.com/executablebooks/markdown-it-py"
+    license: MIT
+  - type: report
+    title: "AI Tells: Opus 5.5 Update"
+    authors:
+      - name: Graphite
+    url: "https://graphite.io/research/ai-tells-opus-5-5-update"
+    year: 2026
+  - type: report
+    title: "AI Tells: Gemini 4 Argon Update"
+    authors:
+      - name: Graphite
+    url: "https://graphite.io/research/ai-tells-gemini-4-argon-update"
+    year: 2026
+  - type: software
     title: rubert-tiny2
     authors:
       - family-names: Dale
@@ -191,3 +227,37 @@ references:
         given-names: Andrey
     url: "https://huggingface.co/deepvk/RuModernBERT-small"
     license: Apache-2.0
+  - type: software
+    title: FRIDA
+    authors:
+      - name: AI Forever
+    url: "https://huggingface.co/ai-forever/FRIDA"
+    license: MIT
+  - type: software
+    title: rubert-mini-sts
+    authors:
+      - alias: sergeyzh
+    url: "https://huggingface.co/sergeyzh/rubert-mini-sts"
+    license: MIT
+  - type: conference-paper
+    title: "Smarter, Better, Faster, Longer: A Modern Bidirectional Encoder for Fast, Memory Efficient, and Long Context Finetuning and Inference"
+    authors:
+      - {family-names: Warner, given-names: Benjamin}
+      - {family-names: Chaffin, given-names: Antoine}
+      - {family-names: Clavié, given-names: Benjamin}
+      - {family-names: Weller, given-names: Orion}
+      - {family-names: Hallström, given-names: Oskar}
+      - {family-names: Taghadouini, given-names: Said}
+      - {family-names: Gallagher, given-names: Alexis}
+      - {family-names: Biswas, given-names: Raja}
+      - {family-names: Ladhak, given-names: Faisal}
+      - {family-names: Aarsen, given-names: Tom}
+      - {family-names: Adams, given-names: Griffin Thomas}
+      - {family-names: Howard, given-names: Jeremy}
+      - {family-names: Poli, given-names: Iacopo}
+    collection-title: "Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+    start: 2526
+    end: 2547
+    doi: "10.18653/v1/2025.acl-long.127"
+    url: "https://aclanthology.org/2025.acl-long.127/"
+    year: 2025

@@ -440,7 +440,7 @@ uv run --group train --group transformer scripts/train_transformer.py report ~/.
 }
 ```
 
-RuModernBERT построен по схеме [ModernBERT](https://arxiv.org/abs/2412.13663).
+RuModernBERT построен по схеме [ModernBERT](https://aclanthology.org/2025.acl-long.127/).
 
 ```bibtex
 @misc{deepvk2025rumodernbert,

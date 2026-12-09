@@ -43,6 +43,8 @@ def test_spans():
     assert llmtrace.union_length([(0, 5), (3, 8), (10, 12)]) == 10
     assert llmtrace.overlap_length([(0, 5), (10, 12)], [(3, 11)]) == 3
     assert llmtrace.overlap_length([], [(0, 4)]) == 0
+    assert llmtrace.boundary_error([(0, 5), (10, 12)], [(3, 11), (20, 30)]) == (9, 1, 2)
+    assert llmtrace.boundary_error([], [(0, 4)]) == (0, 0, 1)
 
 
 def test_features():

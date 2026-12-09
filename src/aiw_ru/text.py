@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from aiw_ru.compat import jsre, total, trim, trim_start
+from aiw_ru.markdown import CODE_KINDS, Region, markdown_regions, quote_regions
 
 LETTER = "[\\p{L}\\p{N}_]"
 WORD_START = f"(?<!{LETTER})"
@@ -287,16 +288,13 @@ def _mask_all(chars: list[str], text: str, pattern: str, flags: str = "g") -> No
         _mask(chars, match.start(), match.end())
 
 
-FRONTMATTER_RE = jsre("^---\\n[\\s\\S]*?\\n---(?:\\n|$)")
-FENCED_RE = jsre("^(```|~~~)[^\\n]*\\n[\\s\\S]*?^\\1[^\\n]*$", "gm")
-
 # Пометки «не проверять»: `<!-- aiw-ru:ignore-start -->` и `<!-- aiw-ru:ignore-end -->`, а для
 # совместимости с английским скиллом и `avoid-ai-writing:ignore-…`. Пометка действует, только
 # если занимает строку целиком и стоит вне блока кода: в документации её показывают примером.
 IGNORE_MARKER_RE = jsre("^[ \\t]*<!--[ \\t]*(?:aiw-ru|avoid-ai-writing):ignore-(start|end)[ \\t]*-->[ \\t]*$", "gm")
 
 
-def ignored_ranges(s: str) -> list[tuple[int, int]]:
+def ignored_ranges(s: str, regions: Sequence[Region] | None = None) -> list[tuple[int, int]]:
     """Отрезки [начало, конец) между пометками «не проверять», вместе с самими пометками.
 
     Пометки вкладываются: область кончается на пометке конца, которая закрывает первую пометку
@@ -304,7 +302,7 @@ def ignored_ranges(s: str) -> list[tuple[int, int]]:
     """
     if "ignore-" not in s:
         return []
-    fences = [match.span() for match in FENCED_RE.finditer(s)]
+    fences = [(r.start, r.end) for r in (markdown_regions(s) if regions is None else regions) if r.kind == "код"]
     ranges: list[tuple[int, int]] = []
     depth = 0
     start = 0
@@ -332,14 +330,8 @@ def _inside(ranges: Sequence[tuple[int, int]], index: int) -> bool:
 
 def _mask_code(text: str) -> str:
     """Маскирует YAML-шапку, блоки кода и инлайн-код."""
-    chars = list(text)
-    frontmatter = FRONTMATTER_RE.search(text)
-    if frontmatter:
-        _mask(chars, 0, frontmatter.end())
-    for match in FENCED_RE.finditer(text):
-        _mask(chars, match.start(), match.end())
-    _mask_all(chars, text, "`[^`\\n]+`")
-    return "".join(chars)
+    ranges = [(r.start, r.end) for r in markdown_regions(text) if r.kind == "yaml" or r.kind in CODE_KINDS]
+    return blank(text, ranges)
 
 
 # ─── Служебные части статьи ─────────────────────────────────────────────
@@ -637,11 +629,9 @@ def model_text(source: str) -> str:
     Длина и переводы строк сохраняются, поэтому номера строк фрагментов совпадают с исходным файлом.
     Инлайн-код и цитаты остаются: без них предложение рвётся посередине.
     """
-    ranges = list(service_ranges(source)) + ignored_ranges(source)
-    frontmatter = FRONTMATTER_RE.search(source)
-    if frontmatter:
-        ranges.append((0, frontmatter.end()))
-    ranges += [match.span() for match in FENCED_RE.finditer(source)]
+    regions = markdown_regions(source)
+    ranges = list(service_ranges(source)) + ignored_ranges(source, regions)
+    ranges.extend((r.start, r.end) for r in regions if r.kind in {"yaml", "код"})
     return blank(source, ranges)
 
 
@@ -655,19 +645,14 @@ def _mask_protected(no_code: str) -> str:
         ("\\\\\\([\\s\\S]*?\\\\\\)", "g"),
         ("https?:\\/\\/[^\\s)>\\]»]+", "g"),
         ("\\]\\([^)\\n]*\\)", "g"),
-        ("^[ \\t]*\\|.*$", "gm"),
-        ("^[ \\t]*>.*$", "gm"),
-        # Цитаты в «ёлочках» и „лапках“ (до 400 знаков, без перевода абзаца).
-        ("«[^«»\\n]{0,400}»", "g"),
-        ("„[^„“\\n]{0,400}“", "g"),
-        ('"[^"\\n]{1,400}"', "g"),
-        ("“[^“”\\n]{1,400}”", "g"),
         # Ссылки на литературу: [12], [3; 7], [12, с. 45]; после pandoc -t gfm скобки экранированы: \[12\].
         ("\\\\?\\[\\d+(?:[,;–-]\\s*\\d+)*(?:,\\s*с\\.\\s*\\d+(?:[–-]\\d+)?)?\\\\?\\]", "g"),
         # Ссылки pandoc: [@key], [@a; @b, с. 5].
         ("\\[-?@[^\\]\\n]+\\]", "g"),
     ):
         _mask_all(chars, no_code, pattern, flags)
+    for region in quote_regions("".join(chars)):
+        _mask(chars, region.start, region.end)
     return "".join(chars)
 
 
@@ -693,7 +678,8 @@ PART_RE = jsre("[\\p{L}\\p{N}]+", "gu")
 
 
 def prepare(source: str) -> Prepared:
-    ignored = ignored_ranges(source)
+    regions = markdown_regions(source)
+    ignored = ignored_ranges(source, regions)
     flag_tags = _flag_tags(source)
     invisible: list[Invisible] = []
     soft_hyphens: list[int] = []
@@ -751,9 +737,17 @@ def prepare(source: str) -> Prepared:
     text = "".join(kept).replace("ё", "е").replace("Ё", "Е")
     # Отрезки исходника переводятся в смещения `text`: карта `to_source` возрастает.
     ignored_text = [(bisect_left(to_source, start), bisect_left(to_source, end)) for start, end in ignored]
-    no_code = blank(_mask_code(text), ignored_text)
+    code = []
+    non_prose = []
+    for region in regions:
+        bounds = (bisect_left(to_source, region.start), bisect_left(to_source, region.end))
+        if region.kind == "yaml" or region.kind in CODE_KINDS:
+            code.append(bounds)
+        else:
+            non_prose.append(bounds)
+    no_code = blank(text, code + ignored_text)
     service = _service_in(no_code)
-    prose = blank(_mask_protected(no_code), service)
+    prose = _mask_protected(blank(no_code, non_prose + service))
     # Маскировка заменяет знаки пробелами, поэтому символ на месте значит, что он в прозе.
     typographic = [
         Typographic(source_index, char)

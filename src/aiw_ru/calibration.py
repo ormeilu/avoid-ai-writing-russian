@@ -256,6 +256,17 @@ def transfer_check(samples: list[Sample]) -> Transfer:
     return Transfer(documents=len(keys), accuracy=_balanced(calibrated), default_accuracy=_balanced(default))
 
 
+def samples_by_version(current: Calibration) -> dict[str, list[Sample]]:
+    """Группы с известной версией. Образцы из старых файлов без версии остаются только в общем замере."""
+    versions = {report.doc: report.system_version for report in current.reports if report.system_version}
+    groups: dict[str, list[Sample]] = {version: [] for version in sorted(set(versions.values()))}
+    for sample in current.samples:
+        version = versions.get(sample.doc or "")
+        if version:
+            groups[version].append(sample)
+    return groups
+
+
 @dataclass(frozen=True, slots=True)
 class Loaded:
     """Файл калибровки и его байты на момент чтения: по ним write_file замечает чужую запись."""

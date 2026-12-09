@@ -117,6 +117,28 @@ def overlap_length(xs: Iterable[Span], ys: Iterable[Span]) -> int:
     return total
 
 
+def boundary_error(prediction: Iterable[Span], truth: Iterable[Span]) -> tuple[int, int, int]:
+    """Сумма ошибок начала и конца, число найденных отрезков и всего отрезков разметки.
+
+    Каждый размеченный отрезок сравнивается с прогнозом, который перекрывает его сильнее всего.
+    Отрезки без пересечения учитываются в покрытии. Для них расстояние между границами не определено.
+    """
+    predicted, labeled = merge(prediction), merge(truth)
+    i = j = 0
+    best: dict[int, tuple[int, int]] = {}
+    while i < len(predicted) and j < len(labeled):
+        start, end = predicted[i]
+        gold_start, gold_end = labeled[j]
+        overlap = min(end, gold_end) - max(start, gold_start)
+        if overlap > best.get(j, (0, 0))[0]:
+            best[j] = overlap, abs(start - gold_start) + abs(end - gold_end)
+        if end < gold_end:
+            i += 1
+        else:
+            j += 1
+    return sum(error for _, error in best.values()), len(best), len(labeled)
+
+
 # ─── Данные ─────────────────────────────────────────────────────────────
 
 
@@ -431,6 +453,7 @@ def cmd_eval(args: argparse.Namespace) -> None:
 def cmd_spans(args: argparse.Namespace) -> None:
     lines, results = detect(args.data, "detection", args.split, args.limit, "antiplagiat", args.context, args.jobs)
     overlap_chars = predicted = gold = 0
+    distance = matched = labeled = 0
     abs_error = 0.0
     by_label: dict[str, list[float]] = {}
     shares: dict[bool, list[float]] = {True: [], False: []}
@@ -441,6 +464,10 @@ def cmd_spans(args: argparse.Namespace) -> None:
         overlap_chars += overlap_length(spans, gold_spans)
         predicted += union_length(spans)
         gold += union_length(gold_spans)
+        error, hit_count, gold_count = boundary_error(spans, gold_spans)
+        distance += error
+        matched += hit_count
+        labeled += gold_count
         length = len(row["text"])
         gold_share = union_length(gold_spans) / length if length else 0.0
         abs_error += abs(result["share"] / 100 - gold_share)
@@ -453,6 +480,9 @@ def cmd_spans(args: argparse.Namespace) -> None:
     recall = overlap_chars / gold if gold else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     mae = abs_error / max(len(lines), 1)
+    union = predicted + gold - overlap_chars
+    iou = overlap_chars / union if union else None
+    boundary_mae = distance / (2 * matched) if matched else None
     print(
         f"LLMTrace detection, русская часть {args.split}: {len(lines)} текстов. "
         f"Модель antiplagiat по умолчанию, режим {args.context}."
@@ -462,6 +492,9 @@ def cmd_spans(args: argparse.Namespace) -> None:
         f"\n  Доля ИИ-текста: средняя ошибка {pct(mae)}; ROC AUC доли (люди против ИИ и смешанных) "
         f"{num(roc_auc(shares[True], shares[False]))}."
     )
+    iou_text = num(iou) if iou is not None else "н/д"
+    boundary_text = num(boundary_mae, 1) if boundary_mae is not None else "н/д"
+    print(f"  IoU по знакам: {iou_text}. Ошибка границы: {boundary_text} знаков при перекрытии {matched}/{labeled}.")
     table(
         "Средняя доля ИИ-текста по меткам корпуса",
         ["Метка", "Текстов", "По antiplagiat", "По разметке"],
@@ -473,7 +506,18 @@ def cmd_spans(args: argparse.Namespace) -> None:
     if args.json:
         Path(args.json).write_text(
             json.dumps(
-                {"split": args.split, "n": len(lines), "precision": precision, "recall": recall, "f1": f1, "mae": mae},
+                {
+                    "split": args.split,
+                    "n": len(lines),
+                    "precision": precision,
+                    "recall": recall,
+                    "f1": f1,
+                    "mae": mae,
+                    "iou": iou,
+                    "boundaryMaeChars": boundary_mae,
+                    "overlappedGoldSpans": matched,
+                    "goldSpans": labeled,
+                },
                 indent=2,
             )
             + "\n",

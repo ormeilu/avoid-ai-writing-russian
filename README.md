@@ -187,9 +187,10 @@ aiw-ru models install
 - «просканируй `glava2.md`, ничего не правь»;
 - «почисти `README.md` на месте, профиль docs»;
 - «перепиши прямее для Telegram-канала»;
+- «проверь, как выстроены аргументы, без переписывания»;
 - «подготовь главу к антиплагиату» или «исправь статью с проверкой через domate.ru» (включается под-скилл).
 
-Режимы: `rewrite` (по умолчанию, вернуть исправленный текст), `detect` (только найти), `edit` (править файл на месте точечными правками).
+Режимы: `rewrite` (вернуть исправленный текст), `detect` (только найти приметы), `edit` (править файл на месте), `structure` (проверить ход мысли, порядок разделов и ссылки внутри текста).
 
 Профили контекста меняют строгость правил:
 
@@ -287,6 +288,8 @@ aiw-ru classify статья.md
 
 `validate` сравнивает исходник и правку. Код, формулы, URL, числа, ссылки `[12]` и `[@key]`, таблицы, цитаты, список литературы и другие служебные части статьи и структура заголовков должны остаться на месте, а находок должно стать не больше. Разрешённые правки нарушением не считаются: «ёлочки» вместо прямых кавычек, запятая вместо десятичной точки, удалённый `utm_source=chatgpt.com`, точка после адреса в конце фразы. Число, которое перешло из адреса ссылки в её текст или обратно (`[отчёт 2025](https://example.org/2025)`), тоже не считается ни пропавшим, ни новым.
 
+`aiw-ru validate before.md after.md --changes` показывает участки правки с позициями в обоих файлах и пометкой защищённой области. С `--json` отчёт лежит в `changes.items`, смещения считаются в символах с нуля, строки и колонки — с единицы. В статусе `too-large` список пуст, проверка сохранности всё равно выполняется. Даты, у которых знакомое число оказалось при другом знакомом месяце, и расширения вроде «в мире» идут в предупреждения.
+
 Ещё `validate` сверяет факты (идея из [humanizer-ru](https://github.com/ilyautov/humanizer-ru)). Правка не должна снимать оговорки вроде «обычно», «примерно», «от 5000», «по-видимому» и добавлять имена, названия, аббревиатуры, числа словами и месяцы, которых нет в исходнике. Свести стопку оговорок к одной можно: «потенциально может» → «может» нарушением не считается. Отрицание у слова, которое было без него (или пропавшее у слова, которое осталось), другая единица у того же числа («12 метров» → «12 сантиметров») и два имени в разных ролях, сменивших падеж («Олег передал ключ Нине» → «Нина передала ключ Олегу»), тоже идут предупреждениями. Как и числа, которые поменялись местами при тех же словах («Кира собрала 12 400 подписей, Лев 8 900» → «Кира собрала 8 900 подписей, Лев 12 400»); в JSON они есть ещё и в поле `swappedNumbers`. Пункты списка и предложения, переставленные вместе со своими числами, такого предупреждения не дают. Имена одного перечня («по данным Иванова и Петрова» → «Иванов и Петров показали») считаются одним. Смысл целиком `validate` не проверяет, поэтому пишет «автоматические проверки пройдены», а не «в порядке». Снятое одиночное «может», новые слова-претензии («впервые», «всегда», «единственный»), мелкие числа словами («один», «оба») и число из исходника, которое в правке встречается чаще (так абзац получает конкретику из той же работы), идут предупреждениями, в JSON это поле `warnings`. Код выхода они не меняют: без морфологии такие места не отличить от законной правки, их нужно сверить глазами.
 
 С `--marked` (тепловая карта «Думейта» или файл с подсвеченными фрагментами) `validate` ещё и называет абзацы под красной подсветкой, которые остались прежними: такой абзац при повторной проверке останется красным. Снятые неразрывные пробелы и замена дефисов правкой не считаются, заголовки, таблицы, рисунки и абзацы короче 15 слов не проверяются.
@@ -316,7 +319,11 @@ print(result.score, len(result.issues))
 
 Результаты — модели pydantic: `result.to_dict()` даёт тот же JSON, что и `aiw-ru scan --json`, без полей `file`, `catalog`, `classifier` и `meta`.
 
+Если в калибровке есть отчёты нескольких известных версий, `calibrate` предупредит об этом. При достаточной разметке он также показывает перенос на отложенных документах для каждой версии. [Принципы версионирования Pangram](https://www.pangram.com/standards-values)
+
 ### Стиль Vale
+
+При выпуске на GitHub стиль прикладывается отдельным архивом `AvoidAIWritingRussian.zip`. Распакуйте его в папку стилей Vale.
 
 Словарь детектора есть и в виде стиля для [Vale](https://vale.sh), линтера прозы, который подключается к редактору и CI. Папку [vale/AvoidAIWritingRussian](vale/AvoidAIWritingRussian/) собирает `scripts/build_vale.py` из тех же таблиц: слова-маркеры, канцелярит, кальки, жаргон, шаблонные обороты, следы чат-бота, «не X, а Y», дефис вместо тире, десятичная точка и кавычки. Vale подчёркивает фрагмент в файле и показывает подсказку из словаря; Python и модели ему не нужны. Как подключить стиль и какой `.vale.ini` взять, написано в [README стиля](vale/AvoidAIWritingRussian/README.md).
 
@@ -395,6 +402,8 @@ git push --follow-tags
 
 ## Благодарности
 
+В сверке с upstream 3.40–3.41 использовали аудит порядка мысли и отчёт о правках, у [humanizer-ru](https://github.com/ilyautov/humanizer-ru/releases) — сверку дат, масштаба и просьб, у [de-slop](https://github.com/isatimur/de-slop/pull/21) — сравнение с контрольным запуском, у [blader/humanizer](https://github.com/blader/humanizer/pull/318) — проверку чистых реплик. Границы блоков Markdown берём из [markdown-it-py](https://github.com/executablebooks/markdown-it-py). Каталог тире дополнен октябрьскими замерами Graphite по [Opus 5.5](https://graphite.io/research/ai-tells-opus-5-5-update) и [Gemini 4 Argon](https://graphite.io/research/ai-tells-gemini-4-argon-update).
+
 Огромное спасибо **[Конору Бронсдону](https://github.com/conorbronsdon)** за [avoid-ai-writing](https://github.com/conorbronsdon/avoid-ai-writing). Без этого проекта русской версии не было бы. Оттуда взяты режимы работы, договор о правке, уровни серьёзности, трёхуровневый словарь, профили контекста и голоса, самоисключение для текстов о приметах и правило «никогда не добавляй». Отдельно спасибо за то, что исходный проект честно называет свои находки сигналами, а не доказательствами, и держит это правило во всех решениях.
 
 Спасибо авторам и участникам, на чьи находки опирается исходный проект и, через него, этот: [blader/humanizer](https://github.com/blader/humanizer), [brandonwise/humanizer](https://github.com/brandonwise/humanizer), [Aboudjem/humanizer-skill](https://github.com/Aboudjem/humanizer-skill), [isatimur/de-slop](https://github.com/isatimur/de-slop), [welttowelt/stop-slop-refined](https://github.com/welttowelt/stop-slop-refined), [LLM cliché highlighter](https://tools.simonwillison.net/llm-cliche-highlighter) Саймона Уиллисона и [tropes.fyi](https://tropes.fyi).
@@ -403,7 +412,7 @@ git push --follow-tags
 
 Напрямую, не через исходный проект, мы взяли несколько примет у [Aboudjem/humanizer-skill](https://github.com/Aboudjem/humanizer-skill) (спор с безымянным оппонентом, оговорка рядом с уверенностью), у [welttowelt/stop-slop-refined](https://github.com/welttowelt/stop-slop-refined) (квалификация вместо довода, двоеточие на месте тире) и у [blader/humanizer](https://github.com/blader/humanizer) (отчёт о проверенных разделах в режиме `edit`). Частоты оборотов свежих моделей и замер длинного тире взяты из исследования [AI Tells](https://graphite.io/research/ai-tells) Грегори Друка, Хосе Луиса Паредеса и Итана Смита (Graphite).
 
-Модели для `classify` дообучены из открытых русских моделей: [rubert-tiny2](https://huggingface.co/cointegrated/rubert-tiny2) Давида Дале и [rubert-mini-frida](https://huggingface.co/sergeyzh/rubert-mini-frida) автора sergeyzh (обе под MIT), [RuModernBERT-small](https://huggingface.co/deepvk/RuModernBERT-small) команды deepvk (Apache 2.0). Данные для их обучения и для проверки правил детектора дал корпус [LLMTrace](https://huggingface.co/datasets/iitolstykh/LLMTrace_classification) Ирины Толстых, Александры Цыбиной, Сергея Якубсона и Максима Купрашевича (Apache 2.0); о нём мы узнали из их работы [GigaCheck](https://arxiv.org/abs/2410.23728). Идею держать технический мусор отдельно от оценки стиля дал [технический отчёт Pangram 4](https://arxiv.org/abs/2607.27183), а служебную разметку чат-ботов описывают [Wikipedia: Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) с подстраницей [Markup](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing/Markup), её русская версия [ВП:ИИПГИИ](https://ru.wikipedia.org/wiki/Википедия:Признаки_сгенерированности_текста) и [sanand0/openai-conversations](https://github.com/sanand0/openai-conversations).
+Модели для `classify` дообучены из открытых русских моделей: [rubert-tiny2](https://huggingface.co/cointegrated/rubert-tiny2) Давида Дале и [rubert-mini-frida](https://huggingface.co/sergeyzh/rubert-mini-frida) автора sergeyzh (обе под MIT), [RuModernBERT-small](https://huggingface.co/deepvk/RuModernBERT-small) команды deepvk (Apache 2.0). Данные для их обучения и для проверки правил детектора дал корпус [LLMTrace](https://huggingface.co/datasets/iitolstykh/LLMTrace_classification) Ирины Толстых, Александры Цыбиной, Сергея Якубсона и Максима Купрашевича (Apache 2.0); о нём мы узнали из их работы [GigaCheck](https://aclanthology.org/2026.findings-acl.213/). Идею держать технический мусор отдельно от оценки стиля дал [технический отчёт Pangram 4](https://arxiv.org/abs/2607.27183), а служебную разметку чат-ботов описывают [Wikipedia: Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) с подстраницей [Markup](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing/Markup), её русская версия [ВП:ИИПГИИ](https://ru.wikipedia.org/wiki/Википедия:Признаки_сгенерированности_текста) и [sanand0/openai-conversations](https://github.com/sanand0/openai-conversations).
 
 Русская часть многим обязана традиции борьбы с канцеляритом, которая старше нейросетей на полвека: Корнею Чуковскому, придумавшему само слово «канцелярит» в книге «Живой как жизнь», Норе Галь с её «Словом живым и мёртвым» и Максиму Ильяхову и Людмиле Сарычевой с книгой «Пиши, сокращай».
 

@@ -8,6 +8,7 @@ license-files = ["LICENSE", "NOTICE.md"]
 authors = [{ name = "Ilya Lubenets", email = "lubenets.ilya.igorevich@gmail.com" }]
 requires-python = ">=3.12"
 dependencies = [
+    "markdown-it-py>=4.2",
     "pydantic>=2.13.5",
     "regex>=2026.9.10",
     "rich>=14.3",
