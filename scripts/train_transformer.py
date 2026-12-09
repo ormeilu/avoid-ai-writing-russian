@@ -1632,7 +1632,7 @@ BASE_CITATIONS = {
     "cointegrated/rubert-tiny2": (
         "`cointegrated/rubert-tiny2` описан в [посте автора на Хабре](https://habr.com/ru/post/669674/)."
     ),
-    "deepvk/RuModernBERT-small": """RuModernBERT построен по схеме [ModernBERT](https://arxiv.org/abs/2412.13663).
+    "deepvk/RuModernBERT-small": """RuModernBERT построен по схеме [ModernBERT](https://aclanthology.org/2025.acl-long.127/).
 
 ```bibtex
 @misc{deepvk2025rumodernbert,

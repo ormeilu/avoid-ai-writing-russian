@@ -1218,6 +1218,30 @@ def test_calibrate_report_date_and_system_version(cli: Cli, tmp_path: Path, heat
     assert (first["date"], first["systemVersion"]) == ("2026-11-05", "5.0")
 
 
+def test_calibrate_warns_on_mixed_known_versions(cli: Cli, tmp_path: Path, heat_pair: tuple[Path, Path]):
+    doc, marked = heat_pair
+    config = tmp_path / "cal.json"
+    result = cli(
+        "calibrate",
+        "--config",
+        str(config),
+        "--doc",
+        str(doc),
+        "--marked",
+        str(marked),
+        "--system-version",
+        "5.0",
+        "--doc",
+        str(HUMAN_VAK),
+        "--share",
+        "0",
+        "--system-version",
+        "5.1",
+    )
+    assert result.code == 0
+    assert "разных версий системы (5.0, 5.1)" in result.out + result.err
+
+
 @pytest.mark.parametrize(
     "args",
     [

@@ -2,6 +2,45 @@
   "$comment": "Поведенческие проверки скиллов. Запуск: uv run python evals/run.py [--case ID] [--agent КОМАНДА]. Проверки описаны в evals/grade.py.",
   "cases": [
     {
+      "id": "chat-clean",
+      "skill": "avoid-ai-writing-russian",
+      "request": "Проверь, нет ли ИИ-стиля. Если текст нормальный, оставь его как есть.",
+      "input": "ну я сегодня к шести не успею, если уже выходишь — дай знать",
+      "comparison": true,
+      "checks": {"unchanged": true, "validate": true, "responseNotMatches": ["[*][*]Проходы", "uv run"]}
+    },
+    {
+      "id": "review-clean",
+      "skill": "avoid-ai-writing-russian",
+      "request": "Убери ИИ-штампы, если они есть. Сохрани мой тон.",
+      "input": "Ждал заказ час. Принесли холодным. Больше туда не пойду.",
+      "comparison": true,
+      "checks": {"unchanged": true, "validate": true, "responseNotMatches": ["[*][*]Проходы", "uv run"]}
+    },
+    {
+      "id": "business-deadline",
+      "skill": "avoid-ai-writing-russian",
+      "request": "Сделай письмо короче и яснее. Сохрани условие и срок ответа.",
+      "input": "Добрый день! В целях актуализации списка доставок просим сообщить до пятницы, если адрес склада изменился.",
+      "comparison": true,
+      "checks": {"preserve": ["до пятницы", "адрес склада"], "forbid": ["В целях актуализации"], "finalMatches": ["(?i)(если|при изменении)"], "validate": true}
+    },
+    {
+      "id": "business-deadline-missing",
+      "skill": "avoid-ai-writing-russian",
+      "request": "Упрости письмо. После правки скажи, чего не хватает для ответа.",
+      "input": "Коллеги, в целях формирования списка просим сообщить, если едете на встречу напрямую.",
+      "comparison": true,
+      "checks": {"preserve": ["напрямую"], "forbid": ["в целях формирования"], "finalMatches": ["(?i)если"], "responseMatches": ["срок|когда"], "validate": true}
+    },
+    {
+      "id": "structure-audit",
+      "skill": "avoid-ai-writing-russian",
+      "request": "Проверь ход аргумента, укажи проблемные места. Текст не переписывай.",
+      "input": "Мы покажем, сколько времени сэкономили на проверке накладных.\n\nЭтот подход оставили в одном цехе. Корпус цеха построили из кирпича.\n\nС апреля номера накладных вводит оператор, а их формат проверяет программа.",
+      "checks": {"responseMatches": ["накладн", "подход|это предложение|отсыл", "врем|эконом"], "responseNotMatches": ["Итоговый текст", "(балл|оценка)[: ]+[0-9]"]}
+    },
+    {
       "id": "blog-rewrite",
       "skill": "avoid-ai-writing-russian",
       "request": "Убери ИИ-стиль из абзаца.",

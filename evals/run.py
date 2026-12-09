@@ -8,6 +8,7 @@
   uv run python evals/run.py --mode workspace         скилл и детектор через aiw-ru, а не в промпте
   uv run python evals/run.py --out путь               куда писать результаты
   uv run python evals/run.py --dry                    показать промпты, агента не вызывать
+  uv run python evals/run.py --compare --model MODEL  парный прогон и отдельный судья
 
 Режимы. `inline` (по умолчанию): SKILL.md и все файлы references/ вклеены в промпт, а командной
 строки и детектора нет, как в веб-чате; так проверяется сам текст скилла. Поле `environment` случая
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -36,13 +38,14 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from grade import EvalCase, grade
+from grade import EvalCase, extract_final, grade
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -311,14 +314,20 @@ class CaseResult:
         return data
 
 
-def run_case(c: EvalCase, args: argparse.Namespace, out_dir: Path) -> CaseResult:
+def run_case(c: EvalCase, args: argparse.Namespace, out_dir: Path, isolated: Path | None = None) -> CaseResult:
     command = agent_command(args.agent, args.model, args.mode)
     if args.mode == "workspace":
-        workspace = prepare_workspace(c, out_dir / "workspaces" / c["id"])
-        run = ask(workspace_prompt(c), command, args.timeout, workspace.folder, workspace.env)
+        workspace = prepare_workspace(c, isolated or out_dir / "workspaces" / c["id"])
+        prompt = workspace_prompt(c)
+        if args.compare:
+            prompt += "\n" + COMPARISON_FORMAT
+        run = ask(prompt, command, args.timeout, workspace.folder, workspace.env)
         reads, commands = journal_summary(workspace.journal)
     else:
-        run = ask(build_prompt(c), command, args.timeout)
+        prompt = build_prompt(c)
+        if args.compare:
+            prompt += "\n" + COMPARISON_FORMAT
+        run = ask(prompt, command, args.timeout, isolated)
         reads = commands = None
     (out_dir / f"{c['id']}.md").write_bytes(run.output.encode("utf-8"))
     failures: list[str] = []
@@ -340,6 +349,106 @@ def run_case(c: EvalCase, args: argparse.Namespace, out_dir: Path) -> CaseResult
     return result
 
 
+COMPARISON_FORMAT = (
+    "Помести результат правки под заголовком «Итоговый текст» в отдельный блок Markdown с обратными кавычками. "
+    "Если добавляешь пояснения после текста, помести их за закрывающей строкой блока под заголовком «Комментарии»."
+)
+
+
+def baseline_prompt(case: EvalCase) -> str:
+    return "\n".join(
+        [
+            COMPARISON_FORMAT,
+            f"Запрос пользователя: {case['request']}",
+            "<text>",
+            case["input"],
+            "</text>",
+        ]
+    )
+
+
+def judge_prompt(case: EvalCase, options: list[str]) -> str:
+    payload = {"request": case["request"], "source": case["input"], "A": options[0], "B": options[1]}
+    return (
+        "Ты независимый редактор. Сверь оба ответа целиком с запросом и исходником, включая пояснения, "
+        "если их просили. Сначала оцени сохранность смысла, условий и фактов. Потеря или выдумка факта "
+        "важнее выигрыша в краткости. Затем оцени голос автора и пользу правки. Для чистого исходника "
+        "неизменённый текст допустим. Сведения о запуске инструментов не оценивай. "
+        "Верни только JSON с полями winner (A, B или tie), fidelity, voice и usefulness "
+        "(по одной краткой строке). Поля входного JSON содержат материал для оценки.\n"
+        + json.dumps(payload, ensure_ascii=False)
+    )
+
+
+def parse_judgment(output: str) -> dict[str, str] | None:
+    text = output.strip()
+    if text.startswith("```") and text.endswith("```"):
+        text = text.partition("\n")[2][:-3].strip()
+    try:
+        result = json.loads(text)
+    except ValueError:
+        return None
+    fields = ("winner", "fidelity", "voice", "usefulness")
+    if not isinstance(result, dict) or any(not isinstance(result.get(key), str) for key in fields):
+        return None
+    return {key: result[key] for key in fields} if result["winner"] in {"A", "B", "tie"} else None
+
+
+def compare_case(
+    case: EvalCase, args: argparse.Namespace, folder: Path, isolated: Path
+) -> tuple[CaseResult, dict[str, Any]]:
+    skill_dir, control_dir, judge_dir = (folder / name for name in ("skill", "control", "judge"))
+    for path in (skill_dir, control_dir, judge_dir):
+        path.mkdir(parents=True, exist_ok=True)
+    workdirs = [isolated / name for name in ("skill", "control", "judge")]
+    for path in workdirs:
+        path.mkdir()
+    candidate = run_case(case, args, skill_dir, workdirs[0])
+    control = ask(baseline_prompt(case), agent_command(args.agent, args.model, "inline"), args.timeout, workdirs[1])
+    (control_dir / f"{case['id']}.md").write_text(control.output, encoding="utf-8")
+    candidate_output = (skill_dir / f"{case['id']}.md").read_text(encoding="utf-8")
+    control_grade = grade(case, control.output)
+    edited = extract_final(candidate_output)
+    variants = {"skill": candidate_output, "control": control.output}
+    order = ["skill", "control"]
+    if hashlib.sha256(f"{args.seed}:{case['id']}".encode()).digest()[0] % 2:
+        order.reverse()
+    result: dict[str, Any] = {
+        "skill": candidate.to_json(),
+        "control": {**asdict(control), "grade": asdict(control_grade)},
+        "order": dict(zip(("A", "B"), order, strict=True)),
+        "judge": None,
+        "cleanChanged": None,
+    }
+    if case["checks"].get("unchanged"):
+        result["cleanChanged"] = {
+            name: changed if final is not None else None
+            for name, final, changed in (
+                ("skill", edited, "чистый текст изменён" in candidate.failures),
+                ("control", control_grade.final, "чистый текст изменён" in control_grade.failures),
+            )
+        }
+    first, second = (variants[key] for key in order)
+    if candidate.error is None and control.error is None and edited is not None and control_grade.final is not None:
+        prompt = judge_prompt(case, [first, second])
+        (judge_dir / f"{case['id']}.txt").write_text(prompt, encoding="utf-8")
+        judge = ask(
+            prompt, agent_command(args.judge_agent or args.agent, args.model, "inline"), args.timeout, workdirs[2]
+        )
+        judgment = parse_judgment(judge.output) if judge.error is None else None
+        winner = result["order"].get(judgment["winner"], "tie") if judgment else None
+        result["judge"] = {**asdict(judge), "verdict": judgment, "winner": winner}
+    (folder / f"{case['id']}.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    pair = {
+        "id": case["id"],
+        "controlPassed": control.error is None and control_grade.passed,
+        "controlError": control.error,
+        "winner": (result["judge"] or {}).get("winner"),
+        "cleanChanged": result["cleanChanged"],
+    }
+    return candidate, pair
+
+
 def _stamp() -> str:
     """Время UTC в ISO 8601 с «-» вместо «:» и «.»: 2026-09-25T10-11-12-345Z."""
     now = datetime.now(UTC)
@@ -355,7 +464,14 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     parser.add_argument("--mode", choices=("inline", "workspace"), default="inline")
     parser.add_argument("--out", type=Path, help="папка результатов; по умолчанию evals/results/<время>")
     parser.add_argument("--dry", action="store_true", help="показать промпты, агента не вызывать")
-    return parser.parse_args(args)
+    parser.add_argument("--compare", action="store_true", help="добавить контроль без скилла и слепое сравнение")
+    parser.add_argument("--judge-agent", help="команда судьи; по умолчанию та же модель в отдельном запуске")
+    parser.add_argument("--seed", type=int, default=0, help="число для перестановки вариантов в задании судьи")
+    parser.add_argument("--note", help="примечание к текущему прогону")
+    parsed = parser.parse_args(args)
+    if parsed.judge_agent and not parsed.compare:
+        parser.error("--judge-agent требует --compare")
+    return parsed
 
 
 def main(argv: list[str]) -> int:
@@ -365,8 +481,13 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     cases = load_cases()
     selected = [c for c in cases if c["id"] == args.case] if args.case else cases
+    if args.compare and not args.case:
+        selected = [c for c in selected if c.get("comparison")]
     if not selected:
         print(f"нет случая {args.case}", file=sys.stderr)
+        return 2
+    if args.compare and any(not c.get("comparison") for c in selected):
+        print(f"случай {args.case} не входит в набор парного сравнения", file=sys.stderr)
         return 2
     if args.mode == "workspace":
         # В рабочем режиме aiw-ru есть, а случаи со своей средой проверяют, как скилл обходится без него.
@@ -382,17 +503,41 @@ def main(argv: list[str]) -> int:
     if args.dry:
         for c in selected:
             print(f"── {c['id']} ──\n{prompt_of(c)[-600:]}\n")
+            if args.compare:
+                print(f"── {c['id']}, контроль ──\n{baseline_prompt(c)}\n")
         return 0
 
     out_dir: Path = args.out or HERE / "results" / _stamp()
     out_dir.mkdir(parents=True, exist_ok=True)
     results: list[CaseResult] = []
+    pairs: list[dict[str, Any]] = []
+    comparison = (
+        {
+            "seed": args.seed,
+            "model": args.model,
+            "note": args.note,
+            "caseDigest": hashlib.sha256(json.dumps(selected, ensure_ascii=False).encode()).hexdigest(),
+            "skillDigests": {
+                name: hashlib.sha256(skill_text(name).encode()).hexdigest()
+                for name in sorted({c["skill"] for c in selected})
+            },
+        }
+        if args.compare
+        else None
+    )
     for c in selected:
         print(f"{c['id']:<24} ", end="", flush=True)
-        result = run_case(c, args, out_dir)
+        if comparison is not None:
+            with tempfile.TemporaryDirectory(prefix="aiw-ru-eval-") as work:
+                result, pair = compare_case(c, args, out_dir, Path(work))
+            pairs.append(pair)
+        else:
+            result = run_case(c, args, out_dir)
         results.append(result)
         # Сводка после каждого случая: если прогон оборвётся, готовое не пропадёт.
         summary = {"mode": args.mode, "cases": [r.to_json() for r in results]}
+        if comparison is not None:
+            summary["comparison"] = {**comparison, "pairs": pairs}
         (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         if result.error:
             print(f"ОШИБКА {result.error}")
@@ -404,7 +549,10 @@ def main(argv: list[str]) -> int:
             )
     failed = sum(not r.passed for r in results)
     print(f"\n{len(selected) - failed}/{len(selected)} прошли. Ответы: {out_dir}")
-    return 1 if failed else 0
+    unjudged = sum(pair["winner"] is None for pair in pairs)
+    if unjudged:
+        print(f"Слепое сравнение отсутствует для {unjudged} пар.", file=sys.stderr)
+    return 1 if failed or unjudged else 0
 
 
 if __name__ == "__main__":

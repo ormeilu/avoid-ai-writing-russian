@@ -60,6 +60,7 @@ from aiw_ru.antiplagiat import (
 )
 from aiw_ru.calibration import CalibrationConflict, CalibrationError, ReportInput
 from aiw_ru.categories import TYPE_TO_SECTION
+from aiw_ru.changes import describe_changes
 from aiw_ru.compat import js_round, jsre, num_str, to_fixed, trim
 from aiw_ru.detect import TYPE_LABELS, analyze
 from aiw_ru.judge import PROMPT_VERSION, judge_fragments, judge_prompt, judge_score
@@ -76,7 +77,8 @@ USAGE_COMMANDS = """aiw-ru — приметы ИИ-стиля в русском 
                                красный и жёлтый фрагмент вверх и до каких замеров его править
   validate ИСХОДНЫЙ НОВЫЙ      проверить, что правка не повредила код, числа, цитаты, ссылки,
                                не сняла оговорки и не добавила имён, чисел и дат; с --marked
-                               ещё и назвать абзацы под красной подсветкой отчёта без правки
+                               ещё и назвать абзацы под красной подсветкой отчёта без правки;
+                               --changes показывает участки правки с позициями в обоих файлах
   calibrate --doc Ф --marked Ф подстроить модель antiplagiat под ваши отчёты: документ и файл
                                с фрагментами, которые отчёт подсветил как ИИ (текст через пустую
                                строку или тепловая карта в JSON: из неё берутся красные фрагменты;
@@ -152,6 +154,7 @@ OPTIONS: tuple[Option, ...] = (
         "строке JSON на документ сразу после расчёта; при ошибке в строке напечатанное до неё остаётся, код 2",
     ),
     Option(("--min",), "P0|P1|P2", ("scan",), "показывать находки не ниже уровня"),
+    Option(("--changes",), "", ("validate",), "показать изменения и отметить затронутые защищённые области"),
     Option(
         ("--fail-above",),
         "N",
@@ -307,6 +310,7 @@ class Args:
     context: ContextMode | None = None
     json: bool = False
     jsonl: bool = False
+    changes: bool = False
     min: Severity = "P2"
     fail_above: float | None = None
     config: str | None = None
@@ -360,6 +364,8 @@ def parse(argv: list[str]) -> Args:
             args.json = True
         elif arg == "--jsonl":
             args.jsonl = True
+        elif arg == "--changes":
+            args.changes = True
         elif arg == "--no-model":
             args.no_model = True
         elif arg == "--explain":
@@ -1592,9 +1598,14 @@ def cmd_validate(a: Args) -> int:
     if len(a.files) != 2:
         raise UsageError("validate ждёт два файла: исходный и исправленный")
     marked = read_marked(a.judge_marked) if a.judge_marked else None
-    result = validate(read(a.files[0]), read(a.files[1]), a.context or "general", marked)
+    before, after = read(a.files[0]), read(a.files[1])
+    result = validate(before, after, a.context or "general", marked)
+    changes = describe_changes(before, after) if a.changes else None
     if a.json:
-        sys.stdout.write(dump({**result.to_dict(), "meta": meta()}) + "\n")
+        payload = {**result.to_dict(), "meta": meta()}
+        if changes is not None:
+            payload["changes"] = changes.to_dict()
+        sys.stdout.write(dump(payload) + "\n")
     else:
         rows: list[tuple[str, str | Text]] = [
             (
@@ -1621,6 +1632,24 @@ def cmd_validate(a: Args) -> int:
                 [[Text.styled(warning.kind, "cyan"), warning.detail] for warning in result.warnings],
             )
             note("Код выхода они не меняют: это может быть законной правкой, сверьте с исходником.")
+        if changes is not None:
+            out()
+            if changes.status == "too-large":
+                note("Документ слишком велик для списка правок. Проверка сохранности выполнена.")
+            elif changes.items:
+                table(
+                    [Col("Исходник"), Col("Итог"), Col("Область")],
+                    [
+                        [
+                            Text(f"{item.before.line}:{item.before.column} {item.before.text[:100]!r}"),
+                            Text(f"{item.after.line}:{item.after.column} {item.after.text[:100]!r}"),
+                            "защищена" if item.protected else "проза",
+                        ]
+                        for item in changes.items
+                    ],
+                )
+            else:
+                note("Изменений нет.")
         out()
         note(VALIDATE_SCOPE)
     return 0 if result.ok else 1
@@ -1733,6 +1762,17 @@ def cmd_calibrate(a: Args) -> int:
 
     current = result.calibration
     model, samples, documents = current.model, current.samples, current.documents
+    version_samples = calibration.samples_by_version(current)
+    if len(version_samples) > 1:
+        names = ", ".join(version_samples)
+        warn(f"Отчёты разных версий системы ({names}) вошли в одну калибровку.", "yellow")
+        for version, by_version in version_samples.items() if result.changed else ():
+            separate = calibration.transfer_check(by_version)
+            if separate.accuracy is not None and separate.default_accuracy is not None:
+                note(
+                    f"Версия {version}: перенос {pct(separate.default_accuracy)} → {pct(separate.accuracy)} "
+                    f"на отложенных документах ({separate.documents})."
+                )
     positives = sum(1 for sample in samples if sample.y == 1)
     transfer = calibration.transfer_check(samples) if result.changed else None
     if transfer is None:

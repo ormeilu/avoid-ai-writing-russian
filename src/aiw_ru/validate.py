@@ -41,6 +41,7 @@
   «половина», «вдвое») — предупреждение: они идиоматичны («с одной стороны»,
   «оба варианта»). «Во-вторых», «в-третьих» числом не считаются.
 - `месяц` — появился месяц, которого в исходнике не было («в марте»).
+- `дата` — знакомое число оказалось при другом знакомом месяце. Это предупреждение.
 - `повтор числа` — число цифрами из исходника встречается в правке чаще: скилл
   советует ставить в абзац конкретику из той же работы, поэтому это не
   повреждение. Всегда предупреждение: повтор мог встать при чужих словах. Число,
@@ -82,7 +83,8 @@ from aiw_ru.antiplagiat import unedited_marked
 from aiw_ru.compat import jsre, trim
 from aiw_ru.detect import AI_URL_RE, analyze
 from aiw_ru.lexicon import phrase
-from aiw_ru.text import WORD_END, WORD_START, Prepared, Sentence, blocks, prepare, sentences, service_ranges
+from aiw_ru.markdown import CODE_KINDS, FRONTMATTER_RE, Region, markdown_regions, quote_regions
+from aiw_ru.text import WORD_END, WORD_START, Prepared, Sentence, blank, blocks, prepare, sentences, service_ranges
 from aiw_ru.types import ContextMode, Issue, Record
 
 
@@ -110,9 +112,6 @@ class ValidationResult(Record):
     issues_after: int
 
 
-FRONTMATTER_RE = jsre("^---\\n[\\s\\S]*?\\n---(?:\\n|$)")
-FENCE_RE = jsre("^(```|~~~)[^\\n]*\\n[\\s\\S]*?^\\1[^\\n]*$", "gm")
-INLINE_CODE_RE = jsre("`[^`\\n]+`", "g")
 FORMULA_RE = jsre("\\$\\$[\\s\\S]*?\\$\\$|\\$[^$\\n]+\\$", "g")
 URL_RE = jsre('https?:\\/\\/[^\\s)>\\]»"]+', "g")
 URL_TAIL_RE = jsre("[?&]$")
@@ -125,10 +124,6 @@ NUMBER_RE = jsre("\\d+(?:[.,]\\d+)*", "g")
 # Скобки после pandoc -t gfm бывают экранированы: \[12\]; сравниваются без обратной косой.
 CITATION_RE = jsre("\\\\?\\[\\d+(?:[,;–-]\\s*\\d+)*(?:,\\s*с\\.\\s*\\d+(?:[–-]\\d+)?)?\\\\?\\]", "g")
 PANDOC_RE = jsre("\\[-?@[^\\]\\n]+\\]", "g")
-TABLE_RE = jsre("^[ \\t]*\\|.*$", "gm")
-BLOCKQUOTE_RE = jsre("^[ \\t]*>.*$", "gm")
-QUOTE_RE = jsre('«[^«»\\n]{1,400}»|"[^"\\n]{1,400}"|“[^“”\\n]{1,400}”', "g")
-QUOTE_MARKS_RE = jsre('^["“„«]|["”“»]$', "g")
 HEADING_SHAPE_RE = jsre("^#{1,6}(?=\\s)", "gm")
 
 # Сколько сообщений одного вида показывать.
@@ -143,7 +138,7 @@ def _all(pattern, text: str) -> list[str]:
 
 def _frontmatter(text: str) -> str:
     match = FRONTMATTER_RE.search(text)
-    return match.group() if match else ""
+    return match.group().lstrip("\ufeff") if match else ""
 
 
 def _service_texts(text: str) -> list[str]:
@@ -154,19 +149,28 @@ def _service_texts(text: str) -> list[str]:
     return lines
 
 
-def _strip_code(text: str) -> str:
-    return INLINE_CODE_RE.sub("", FENCE_RE.sub("", text))
+def _region_values(text: str, regions: list[Region], kind: str) -> list[str]:
+    return [text[r.start : r.end].replace("\r\n", "\n").rstrip("\n") for r in regions if r.kind == kind]
+
+
+def _strip_code(text: str, regions: list[Region]) -> str:
+    return blank(text, [(r.start, r.end) for r in regions if r.kind in CODE_KINDS])
 
 
 def _urls(text: str) -> list[str]:
     return [
-        URL_TAIL_RE.sub("", URL_END_RE.sub("", AI_URL_RE.sub("", url), count=1), count=1)
-        for url in _all(URL_RE, _strip_code(text))
+        URL_TAIL_RE.sub("", URL_END_RE.sub("", AI_URL_RE.sub("", url), count=1), count=1) for url in _all(URL_RE, text)
     ]
 
 
+def _local_link_targets(text: str) -> list[str]:
+    # HTTP(S) сверяются отдельно, там разрешено убрать служебные параметры.
+    targets = (target[2:-1].strip() for target in _all(LINK_TARGET_RE, text))
+    return [target for target in targets if not target.lstrip("<").startswith(("http://", "https://"))]
+
+
 def _numbers(text: str) -> list[str]:
-    prose = LOOSE_URL_RE.sub("", _strip_code(text))
+    prose = LOOSE_URL_RE.sub("", text)
     return [number.replace(",", ".") for number in _all(NUMBER_RE, prose)]
 
 
@@ -184,8 +188,7 @@ def _multiset_diff(before: list[str], after: list[str]) -> tuple[list[str], list
 
 def _link_numbers(text: str) -> set[str]:
     """Числа в адресах: URL и цели ссылок Markdown."""
-    stripped = _strip_code(text)
-    targets = _all(LOOSE_URL_RE, stripped) + _all(LINK_TARGET_RE, stripped)
+    targets = _all(LOOSE_URL_RE, text) + _all(LINK_TARGET_RE, text)
     return {number.replace(",", ".") for target in targets for number in _all(NUMBER_RE, target)}
 
 
@@ -447,6 +450,8 @@ CLAIMS: list[tuple[str, str]] = [
         "крупнейш*|величайш*|сильнейш*|мощнейш*|новейш*|важнейш*|наивысш*|наибольш*|наименьш*",
     ),
     ("рекордный", "рекордн*|беспрецедентн*|непревзойденн*"),
+    ("в мире", "в мире|во всем мире|по всему миру|на всей планете"),
+    ("по всей стране", "по всей стране|во всей стране"),
 ]
 
 # Вежливое «Вы» с заглавной — не имя.
@@ -464,6 +469,11 @@ def _combined(entries: list[tuple[str, str]], flags: str = "giu") -> regex.Patte
 HEDGE_RES = [jsre(source, "giu") for _, source in HEDGES]
 NUMERAL_RE = _combined([(numeral.key, NO_HYPHEN + phrase(numeral.forms)) for numeral in NUMERALS])
 MONTH_RE = _combined([(key, phrase(forms)) for key, forms in MONTHS])
+DATE_RE = jsre(
+    rf"(?<![\p{{L}}\d_.,-])(?P<day>0?[1-9]|[12]\d|3[01])[ \t\u00a0\u202f]+"
+    rf"(?P<month>января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря){WORD_END}",
+    "giu",
+)
 CLAIM_RE = _combined([(key, NO_HYPHEN + NOT_NEGATED + phrase(forms)) for key, forms in CLAIMS])
 LETTERS_RE = jsre("\\p{L}+", "gu")
 PART_RE = jsre("[\\p{L}\\p{N}]+", "gu")
@@ -805,6 +815,27 @@ def _check_numerals(
             months.add(key)
             added.append(_surface(after_prepared, match.start(), match.end()))
     violations.extend(Violation(kind="месяц", detail=f"появилось: {month}") for month in added[:LIMIT])
+
+
+def _dates(prepared: Prepared) -> list[tuple[int, str]]:
+    return [(int(m["day"]), m["month"].lower()) for m in DATE_RE.finditer(prepared.prose)]
+
+
+def _check_dates(before: Prepared, after: Prepared, warnings: list[Violation]) -> None:
+    original = Counter(_dates(before))
+    revised = Counter(_dates(after))
+    missing, added = original - revised, revised - original
+    known_days = {day for day, _ in original}
+    known_months = {month for _, month in original}
+    replacements = [
+        (day, month)
+        for day, month in added
+        if (day, month) not in original and day in known_days and month in known_months
+    ]
+    if missing and replacements:
+        old = ", ".join(f"{day} {month}" for day, month in list(missing)[:LIMIT])
+        new = ", ".join(f"{day} {month}" for day, month in replacements[:LIMIT])
+        warnings.append(Violation(kind="дата", detail=f"было «{old}», стало «{new}»"))
 
 
 def _claims(prepared: Prepared) -> tuple[Counter[str], dict[str, str]]:
@@ -1181,20 +1212,20 @@ def validate(
     before: str, after: str, context: ContextMode = "general", marked: list[str] | None = None
 ) -> ValidationResult:
     """Сохранность правки; с `marked` (куски из отчёта) ещё и абзацы под подсветкой, оставшиеся прежними."""
+    before, after = before.replace("\r\n", "\n"), after.replace("\r\n", "\n")
     violations: list[Violation] = []
     warnings: list[Violation] = []
     if _frontmatter(before) != _frontmatter(after):
         violations.append(Violation(kind="yaml", detail="YAML-шапка изменена"))
-    _compare_exact("код", _all(FENCE_RE, before), _all(FENCE_RE, after), violations)
-    _compare_exact(
-        "инлайн-код",
-        _all(INLINE_CODE_RE, FENCE_RE.sub("", before)),
-        _all(INLINE_CODE_RE, FENCE_RE.sub("", after)),
-        violations,
-    )
-    before_no_code, after_no_code = _strip_code(before), _strip_code(after)
+    before_regions, after_regions = markdown_regions(before), markdown_regions(after)
+    for kind in ("код", "инлайн-код", "таблица", "цитата-блок"):
+        _compare_exact(
+            kind, _region_values(before, before_regions, kind), _region_values(after, after_regions, kind), violations
+        )
+    before_no_code, after_no_code = _strip_code(before, before_regions), _strip_code(after, after_regions)
     _compare_exact("формула", _all(FORMULA_RE, before_no_code), _all(FORMULA_RE, after_no_code), violations)
-    _compare_exact("URL", _urls(before), _urls(after), violations)
+    _compare_exact("URL", _urls(before_no_code), _urls(after_no_code), violations)
+    _compare_exact("адрес ссылки", _local_link_targets(before_no_code), _local_link_targets(after_no_code), violations)
     _compare_exact(
         "ссылка на литературу",
         [citation.replace("\\", "") for citation in _all(CITATION_RE, before_no_code)],
@@ -1205,15 +1236,13 @@ def validate(
     # содержимое, как YAML-шапка; prose их не видит, поэтому сверяются целиком.
     _compare_exact("служебная часть", _service_texts(before), _service_texts(after), violations)
     _compare_exact("ссылка pandoc", _all(PANDOC_RE, before_no_code), _all(PANDOC_RE, after_no_code), violations)
-    _compare_exact("таблица", _all(TABLE_RE, before_no_code), _all(TABLE_RE, after_no_code), violations)
-    _compare_exact("цитата-блок", _all(BLOCKQUOTE_RE, before_no_code), _all(BLOCKQUOTE_RE, after_no_code), violations)
     _compare_exact(
         "цитата",
-        [QUOTE_MARKS_RE.sub("", quote) for quote in _all(QUOTE_RE, before_no_code)],
-        [QUOTE_MARKS_RE.sub("", quote) for quote in _all(QUOTE_RE, after_no_code)],
+        [before_no_code[r.start + 1 : r.end - 1] for r in quote_regions(before_no_code)],
+        [after_no_code[r.start + 1 : r.end - 1] for r in quote_regions(after_no_code)],
         violations,
     )
-    _compare_numbers(before, after, violations, warnings)
+    _compare_numbers(before_no_code, after_no_code, violations, warnings)
     before_headings = " ".join(_all(HEADING_SHAPE_RE, before_no_code))
     after_headings = " ".join(_all(HEADING_SHAPE_RE, after_no_code))
     if before_headings != after_headings:
@@ -1228,7 +1257,8 @@ def validate(
     before_prepared, after_prepared = prepare(before), prepare(after)
     _check_hedges(before_prepared, after_prepared, analysis.issues, violations, warnings)
     _check_names(before_prepared, after_prepared, violations)
-    _check_numerals(before_prepared, after_prepared, before, violations, warnings)
+    _check_numerals(before_prepared, after_prepared, before_no_code, violations, warnings)
+    _check_dates(before_prepared, after_prepared, warnings)
     _check_claims(before_prepared, after_prepared, warnings)
     _check_negations(before_prepared, after_prepared, warnings)
     _check_units(before_prepared, after_prepared, warnings)

@@ -29,6 +29,9 @@ jobs:
           mkdir -p dist/assets
           zip -r "dist/assets/avoid-ai-writing-russian-${GITHUB_REF_NAME}.zip" \
             skills src examples pyproject.toml uv.lock README.md LICENSE NOTICE.md CHANGELOG.md
+      - name: Архив стиля Vale
+        working-directory: vale
+        run: zip -r -X ../dist/assets/AvoidAIWritingRussian.zip AvoidAIWritingRussian
       - name: Контрольные суммы
         run: |
           cp dist/pypi/* dist/assets/
