@@ -10,7 +10,7 @@ description: >-
   Подготовку к проверке «Антиплагиатом» (antiplagiat.ru) и «Думейтом» (domate.ru, Domate) ведёт
   под-скилл antiplagiat. Если пользователь просто вызвал скилл и приложил научную или учебную работу,
   начни с локальной проверки по этому под-скиллу.
-version: 2.13.0
+version: 2.14.0
 license: MIT
 compatibility: >-
   Любой агент с поддержкой формата agentskills.io SKILL.md (Claude Code, Codex, Cursor, OpenCode и др.). Детектор необязателен, для него нужен `aiw-ru` в PATH или uv (Python 3.12+ он ставит сам).
