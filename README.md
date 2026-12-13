@@ -1,5 +1,7 @@
 # avoid-ai-writing-russian
 
+[![HOL Guard](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fplugin%3Fslug%3Dormeilu%252Favoid-ai-writing-russian%26metric%3Drelease)](https://hol.org/registry/plugins/ormeilu%2Favoid-ai-writing-russian?utm_source=hol_marketplace&utm_medium=plugins_badge&utm_campaign=plugins&utm_content=ormeilu%2Favoid-ai-writing-russian&ref=plugin-author-0df5ef76)
+
 [![CI](https://github.com/ormeilu/avoid-ai-writing-russian/actions/workflows/ci.yml/badge.svg)](https://github.com/ormeilu/avoid-ai-writing-russian/actions/workflows/ci.yml)
 [![Выпуск](https://img.shields.io/github/v/release/ormeilu/avoid-ai-writing-russian?label=выпуск)](https://github.com/ormeilu/avoid-ai-writing-russian/releases)
 [![Лицензия: MIT](https://img.shields.io/badge/лицензия-MIT-blue.svg)](LICENSE)
