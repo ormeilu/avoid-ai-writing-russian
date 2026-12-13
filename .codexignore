@@ -1,0 +1,15 @@
+# Локальные настройки, калибровка и результаты проверок
+.env
+.env.*
+.aiw-ru.json
+evals/results/
+.coverage
+# Окружения и артефакты сборки
+.git/
+.venv/
+.worktrees/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/

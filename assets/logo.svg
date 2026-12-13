@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+  <title>Русские кавычки и вышитый ромб</title>
+  <path fill="#18181b" d="M7 64 19 45H30L18 64 30 83H19ZM23 64 35 45H46L34 64 46 83H35Z
+                         M121 64 109 45H98L110 64 98 83H109ZM105 64 93 45H82L94 64 82 83H93Z"/>
+  <path fill="#b41d21" fill-rule="evenodd"
+        d="M59 42H69V48H75V54H81V59H86V69H81V74H75V80H69V86H59V80H53V74H47V69H42V59H47V54H53V48H59Z
+           M64 54 74 64 64 74 54 64Z"/>
+</svg>
