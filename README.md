@@ -20,6 +20,8 @@
 
 Это русская адаптация [avoid-ai-writing](https://github.com/conorbronsdon/avoid-ai-writing) Конора Бронсдона. Устройство скилла взято оттуда, каталог примет переписан под русский язык, детектор написан заново. Подробности в разделе [«Благодарности»](#благодарности).
 
+[Конфиденциальность](docs/privacy.md) · [Условия использования](docs/terms.md)
+
 ## Содержание
 
 - [Зачем](#зачем)
@@ -403,6 +405,8 @@ git push --follow-tags
 Если проект пригодился в исследовании, данные для ссылки лежат в [CITATION.cff](CITATION.cff); GitHub показывает их кнопкой «Cite this repository».
 
 ## Благодарности
+
+Палитру и мотив вышивки для карточки плагина подсмотрели у [Rolter](https://github.com/rolter-ai/rolter). В примерах использовали [Geist и Geist Mono](https://github.com/vercel/geist-font).
 
 В сверке с upstream 3.40–3.41 использовали аудит порядка мысли и отчёт о правках, у [humanizer-ru](https://github.com/ilyautov/humanizer-ru/releases) — сверку дат, масштаба и просьб, у [de-slop](https://github.com/isatimur/de-slop/pull/21) — сравнение с контрольным запуском, у [blader/humanizer](https://github.com/blader/humanizer/pull/318) — проверку чистых реплик. Границы блоков Markdown берём из [markdown-it-py](https://github.com/executablebooks/markdown-it-py). Каталог тире дополнен октябрьскими замерами Graphite по [Opus 5.5](https://graphite.io/research/ai-tells-opus-5-5-update) и [Gemini 4 Argon](https://graphite.io/research/ai-tells-gemini-4-argon-update).
 

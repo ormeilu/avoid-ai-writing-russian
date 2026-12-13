@@ -752,6 +752,21 @@ def test_manifest_names_both_checkers(path: str):
             assert name in text, (path, text)
 
 
+def test_codex_card_files():
+    """Иллюстрации открываются из корня плагина, ссылки ведут на документы этого проекта."""
+    data = manifest(".codex-plugin/plugin.json")
+    card = data["interface"]
+    assert card["screenshots"]
+    assert card["logo"] == "./assets/logo.svg"
+    assert read(ROOT / card["logo"]).startswith("<svg ")
+    for asset in [card["composerIcon"], *card["screenshots"]]:
+        assert asset.startswith("./assets/")
+        assert (ROOT / asset).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    for key, filename in (("privacyPolicyURL", "privacy.md"), ("termsOfServiceURL", "terms.md")):
+        assert card[key] == f"{data['repository']}/blob/master/docs/{filename}"
+        assert (ROOT / "docs" / filename).is_file()
+
+
 def test_kimi_manifest_points_at_skills():
     """плагин Kimi ссылается на skills/, а не на копию"""
     data = manifest(".kimi-plugin/plugin.json")

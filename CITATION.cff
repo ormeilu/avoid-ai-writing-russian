@@ -261,3 +261,15 @@ references:
     doi: "10.18653/v1/2025.acl-long.127"
     url: "https://aclanthology.org/2025.acl-long.127/"
     year: 2025
+  - type: software
+    title: Rolter
+    authors:
+      - name: Rolter contributors
+    repository-code: "https://github.com/rolter-ai/rolter"
+    license: Apache-2.0
+  - type: software
+    title: Geist and Geist Mono
+    authors:
+      - name: The Geist Project Authors
+    repository-code: "https://github.com/vercel/geist-font"
+    license: OFL-1.1
