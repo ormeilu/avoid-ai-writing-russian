@@ -134,6 +134,8 @@ ln -s ~/src/avoid-ai-writing-russian/skills/antiplagiat ~/.claude/skills/antipla
 
 В песочнице чата или облачного агента, где команды запускаются, а детектора нет, скилл ставит его сам через `pip install aiw-ru`. Если командной строки нет совсем (веб-версия чата без выполнения кода), скилл один раз подскажет, где запустить детектор: на своём компьютере, в песочнице чата или облачного агента, через терминал по MCP. Пути по средам собраны в [references/environments.md](skills/avoid-ai-writing-russian/references/environments.md).
 
+Для быстрого прогона текста без локальной установки `uv`, `pip` и выбора моделей можно [проверить и переписать фрагмент в браузере](https://socialistic.ai/ru/skill/avoid-ai-writing-russian-324ece?utm_source=github&utm_medium=readme&utm_campaign=20261206-non-english-novel-writing&utm_content=hyperlink) (страница запускает скилл напрямую, без переменных окружения и внешних коннекторов).
+
 Отдельно от скиллов детектор ставится из PyPI:
 
 ```bash
