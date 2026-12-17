@@ -15,14 +15,16 @@
 
 - `оговорка` — правка сняла оговорку: «обычно», «как правило», «примерно»,
   «около 40», «от 5000», «до 1 ноября», «вероятно», «по-видимому», «может»,
-  «не всегда», «в среднем» и подобные. Считаются не слова, а места: оговорки
-  одного предложения, между которыми не больше трёх слов, образуют одну стопку.
-  Поэтому «потенциально может» → «может» и «возможно, в перспективе сможет» →
-  «может» не нарушение: скилл велит оставить одну модальность из стопки. Каждая
-  стопка исходника ищет в правке стопку того же семейства (вероятность,
-  частота, редкость, приближение, среднее, граница), сначала в самом похожем по
-  словам предложении; «обычно» → «как правило» и «от 0,15 до 0,40» →
-  «0,15–0,40» тоже не нарушение. Стопки внутри находок детектора (нагромождённая
+  «не всегда», «в среднем» и подобные. Соседние оговорки без числовой привязки
+  образуют стопку, если в одной части предложения между ними не больше трёх слов.
+  Из стопки достаточно сохранить одну модальность. Например, «потенциально может»
+  можно сократить до «может». В «обычно до 12» границу проверяем отдельно.
+  Для каждой стопки ищем оговорку того же семейства с учётом чисел, направления
+  границы и слов вокруг неё. Допускаются замены «обычно» на «как правило» и
+  «от 0,15 до 0,40» на «0,15–0,40». Если оба утверждения сохранились, перенос
+  оговорки между ними считается потерей. При сомнительном переносе после пересказа
+  или снятом «до» в обороте «цена упала до 17» выдаём предупреждение.
+  Стопки внутри находок детектора (нагромождённая
   оговорка, туманный прогноз) и в предложениях, которые скилл вправе удалить
   целиком (след чат-бота, пустой вывод, размытая ссылка на авторитет и т. п.),
   не считаются. Не нашедшая пары стопка — нарушение. Если в стопке только «может»
@@ -79,11 +81,19 @@ from dataclasses import dataclass, field
 import regex
 from pydantic import Field
 
-from aiw_ru.antiplagiat import unedited_marked
+from aiw_ru.antiplagiat import MarkedMatch, MarkedParagraph, coverage_for_matches, match_marked, match_problems
 from aiw_ru.compat import jsre, trim
 from aiw_ru.detect import AI_URL_RE, analyze
 from aiw_ru.lexicon import phrase
-from aiw_ru.markdown import CODE_KINDS, FRONTMATTER_RE, Region, markdown_regions, quote_regions
+from aiw_ru.markdown import (
+    CODE_KINDS,
+    FRONTMATTER_RE,
+    Region,
+    inline_regions,
+    markdown_regions,
+    mask_regions,
+    quote_regions,
+)
 from aiw_ru.text import WORD_END, WORD_START, Prepared, Sentence, blank, blocks, prepare, sentences, service_ranges
 from aiw_ru.types import ContextMode, Issue, Record
 
@@ -110,13 +120,13 @@ class ValidationResult(Record):
     swapped_numbers: list[NumberSwap] = Field(default_factory=list)
     issues_before: int
     issues_after: int
+    marked_paragraphs: list[MarkedParagraph] | None = None
+    marked_matches: list[MarkedMatch] | None = None
 
 
-FORMULA_RE = jsre("\\$\\$[\\s\\S]*?\\$\\$|\\$[^$\\n]+\\$", "g")
 URL_RE = jsre('https?:\\/\\/[^\\s)>\\]»"]+', "g")
-URL_TAIL_RE = jsre("[?&]$")
-# Точка или запятая после адреса в конце фразы — знак препинания, а не часть адреса.
-URL_END_RE = jsre("[.,;:!?…]+$")
+# После адреса идут знаки препинания или закрывающая кавычка атрибута.
+URL_END_RE = jsre("[.,;:!?…']+$")
 # Адрес ссылки в Markdown: [текст](адрес), в том числе относительный.
 LINK_TARGET_RE = jsre("\\]\\([^)\\n]*\\)", "g")
 LOOSE_URL_RE = jsre("https?:\\/\\/\\S+", "g")
@@ -157,13 +167,41 @@ def _strip_code(text: str, regions: list[Region]) -> str:
     return blank(text, [(r.start, r.end) for r in regions if r.kind in CODE_KINDS])
 
 
+def _without_ai_params(url: str) -> str:
+    """Сохраняем путь, порядок, повторы, кодировку параметров и якорь в исходном виде."""
+    address, hash_mark, fragment = url.partition("#")
+    path, question, query = address.partition("?")
+    if not question:
+        return url
+    # В HTML разделителем бывает &amp;. Первый из оставшихся параметров всегда идёт после ?.
+    parts = regex.split(r"(&amp;|&)", query)
+    kept: list[str] = []
+    for index in range(0, len(parts), 2):
+        if AI_URL_RE.fullmatch("?" + parts[index]):
+            continue
+        if kept:
+            kept.append(parts[index - 1])
+        kept.append(parts[index])
+    return path + ("?" + "".join(kept) if kept else "") + hash_mark + fragment
+
+
 def _urls(text: str) -> list[str]:
-    return [
-        URL_TAIL_RE.sub("", URL_END_RE.sub("", AI_URL_RE.sub("", url), count=1), count=1) for url in _all(URL_RE, text)
-    ]
+    return [_without_ai_params(URL_END_RE.sub("", url)) for url in _all(URL_RE, text)]
 
 
-def _local_link_targets(text: str) -> list[str]:
+def _html_attribute(attribute: str) -> str:
+    name, _, value = attribute.partition("=")
+    if name.rstrip().lower() not in {"href", "src"}:
+        return attribute
+    url = value.strip()
+    if url.startswith(('"', "'")):
+        url = url[1:-1]
+    return attribute.replace(url, _without_ai_params(url), 1)
+
+
+def _local_link_targets(text: str, inline: list[Region]) -> list[str]:
+    # Заголовок сверяется отдельно. Его правка не означает, что изменился адрес.
+    text = mask_regions(text, [r for r in inline if r.kind == "заголовок ссылки"])
     # HTTP(S) сверяются отдельно, там разрешено убрать служебные параметры.
     targets = (target[2:-1].strip() for target in _all(LINK_TARGET_RE, text))
     return [target for target in targets if not target.lstrip("<").startswith(("http://", "https://"))]
@@ -346,18 +384,26 @@ def _word(spec: str, before: str = "", after: str = "") -> str:
 
 
 # Семейства оговорок: замена внутри семейства законна («обычно» → «как правило»).
+_EXCEED = "превы(сил[аои]?|сит|сят|шал[аои]?|шает|шают)"
+_AHEAD_DIGITS = rf"(?={WS}[~≈]?\d)"
 HEDGES: list[tuple[str, str]] = [
     # Границы и интервалы — раньше одиночных «от», «до», чтобы интервал был одним местом.
     ("граница", f"{WORD_START}от{WS}{_NUMBER_WORD}{WS}до{WS}{_NUMBER_WORD}"),
     ("граница", f"(?<![\\d.,])\\d+(?:[.,]\\d+)?{_DASH}\\d+(?:[.,]\\d+)?"),
     ("граница", f"{WORD_START}(?:{_NUMERAL_BODY}){_DASH}(?:{_NUMERAL_BODY}){WORD_END}"),
+    ("граница", f"{WORD_START}между{WS}{_NUMBER_WORD}{WS}и{WS}{_NUMBER_WORD}"),
     ("граница", _word("между", after=AHEAD_NUMBER)),
+    # «Превышает один из лимитов» не задаёт числовой границы.
+    ("до", _word(f"не {_EXCEED}", after=_AHEAD_DIGITS)),
+    ("от", _word(_EXCEED, before=NOT_NEGATED, after=_AHEAD_DIGITS)),
+    ("до", _word("(вплоть )?до( достижения)?", after=AHEAD_NUMBER)),
     (
-        "граница",
-        _word(
-            "(не )?(менее|более|меньше|больше|ниже|выше|свыше)( чем)?|(как )?минимум|максимум|вплоть до|до|от",
-            after=AHEAD_NUMBER,
-        ),
+        "до",
+        _word("(менее|меньше|ниже|не (более|больше|выше|свыше))( чем)?|максимум", after=AHEAD_NUMBER),
+    ),
+    (
+        "от",
+        _word("(более|больше|выше|свыше|не (менее|меньше|ниже))( чем)?|(как )?минимум|от", after=AHEAD_NUMBER),
     ),
     ("приближение", _word("около|порядка|где-то|в районе", after=AHEAD_NUMBER)),
     ("приближение", _word("примерно|приблизительно|ориентировочно|почти|практически|плюс-минус")),
@@ -536,6 +582,15 @@ def _mask(text: str, pattern: regex.Pattern[str]) -> str:
 
 # ─── Оговорки ────────────────────────────────────────────────────────────
 
+HEDGE_PART_RE = regex.compile(r";|,\s+(?:а|но|и|или)\s+", regex.IGNORECASE)
+# «Цена упала до 17» и «плата выросла до 4, а доставка — до 18» описывают достигнутое значение.
+REACHED_RE = jsre(
+    rf"{NOT_NEGATED}{WORD_START}(?:упал[аои]?|(?:вы|воз)рос(?:л[аои])?|"
+    r"(?:снизил|повысил|увеличил|уменьшил|сократил)(?:ся|[аои]сь))"
+    r"\s+(?:до\s+\d+(?:[.,]\d+)?[^,;]*,\s+а\s+(?:\p{L}+\s+)+[—–-]\s+)?$",
+    "iu",
+)
+
 
 def _group(family: str) -> str:
     return FAMILY_GROUP.get(family, family)
@@ -549,15 +604,21 @@ class _Hedge:
     first: int
     last: int
     sentence: int
+    part: int
+    # У границы без цифр («до десяти») пустой список, у свободной оговорки — None.
+    numbers: list[str] | None
 
 
 @dataclass(slots=True)
 class _Stack:
     hedges: list[_Hedge] = field(default_factory=list)
 
-    @property
-    def families(self) -> set[str]:
-        return {_group(hedge.family) for hedge in self.hedges}
+    def accepts(self, candidate: _Hedge) -> bool:
+        return any(
+            _group(hedge.family) == _group(candidate.family)
+            and (hedge.numbers is None or candidate.numbers is None or hedge.numbers == candidate.numbers)
+            for hedge in self.hedges
+        )
 
     @property
     def only_modal(self) -> bool:
@@ -569,7 +630,7 @@ class _Doc:
     prepared: Prepared
     sentence_starts: list[int]
     sentence_ends: list[int]
-    sentence_words: list[set[str]]
+    part_words: list[frozenset[str]]
     stacks: list[_Stack]
 
 
@@ -578,7 +639,7 @@ def _hedge_doc(prepared: Prepared) -> _Doc:
     doc_sentences = _sentences(prepared) or [Sentence(0, len(prose), prose, 0)]
     starts = [sentence.start for sentence in doc_sentences]
     ends = [sentence.end for sentence in doc_sentences]
-    sentence_words = [{word.lower() for word in PART_RE.findall(sentence.text)} for sentence in doc_sentences]
+    parts = sorted([*starts, *(match.end() for match in HEDGE_PART_RE.finditer(prose))])
     token_starts: list[int] = []
     token_ends: list[int] = []
     for match in PART_RE.finditer(prose):
@@ -589,15 +650,37 @@ def _hedge_doc(prepared: Prepared) -> _Doc:
         first = bisect_right(token_ends, start)
         last = max(first, bisect_left(token_starts, end) - 1)
         sentence = max(0, bisect_right(starts, start) - 1)
-        hedges.append(_Hedge(start, end, HEDGES[family_index][0], first, last, sentence))
+        part = max(0, bisect_right(parts, start) - 1)
+        family = HEDGES[family_index][0]
+        # У интервала числа внутри оговорки, у «до 12» и «примерно 12» — сразу за ней.
+        numbers = _numbers(prose[start:end]) if family in {"граница", "от", "до"} else None
+        if family in {"до", "от", "приближение", "среднее"} and last + 1 < len(token_starts):
+            number = SWAP_NUMBER_RE.match(prose, token_starts[last + 1], ends[sentence])
+            if number:
+                numbers = _numbers(number.group())
+        hedges.append(_Hedge(start, end, family, first, last, sentence, part, numbers))
+    # Убираем слова оговорок, сохраняя числа интервалов.
+    spans = [word.span() for hedge in hedges for word in LETTERS_RE.finditer(prose, hedge.start, hedge.end)]
+    context = blank(prose, spans)
+    part_words = [
+        frozenset(word.lower() for word in PART_RE.findall(context, start, end)) - SWAP_STOP_WORDS
+        for start, end in zip(parts, [*parts[1:], len(prose)], strict=True)
+    ]
     stacks: list[_Stack] = []
     for hedge in hedges:
         previous = stacks[-1].hedges[-1] if stacks else None
-        if previous is not None and previous.sentence == hedge.sentence and hedge.first - previous.last - 1 <= 3:
+        # У «обычно до 12» две независимые оговорки. Сохранив «обычно», нельзя убрать границу.
+        if (
+            previous is not None
+            and previous.part == hedge.part
+            and previous.numbers is None
+            and hedge.numbers is None
+            and hedge.first - previous.last - 1 <= 3
+        ):
             stacks[-1].hedges.append(hedge)
         else:
             stacks.append(_Stack([hedge]))
-    return _Doc(prepared, starts, ends, sentence_words, stacks)
+    return _Doc(prepared, starts, ends, part_words, stacks)
 
 
 def _exempt(doc: _Doc, stack: _Stack, issues: list[Issue]) -> bool:
@@ -616,25 +699,31 @@ def _exempt(doc: _Doc, stack: _Stack, issues: list[Issue]) -> bool:
     return False
 
 
-def _match(before: list[tuple[set[str], set[str]]], after: list[tuple[str, set[str]]]) -> list[int]:
-    """Паросочетание стопок исходника с оговорками правки; возвращает номера стопок без пары.
+def _match(stacks: list[_Stack], before: _Doc, after: _Doc) -> dict[int, _Hedge]:
+    """Паросочетание стопок исходника с оговорками правки по номеру стопки.
 
-    Стопке исходника (семейства, слова предложения) подходит любая оговорка правки (семейство,
-    слова предложения) из её семейств, и каждая оговорка правки закрывает одну стопку: так
-    правка может свести две оговорки в одну стопку. Кандидаты перебираются от самого похожего
-    по словам предложения, чтобы сообщение указывало на то место, где оговорка пропала.
+    Если оба утверждения сохранились, перенос оговорки с одного на другое виден и при
+    одинаковых числах. При пересказе, разбивке и склейке сходство задаёт порядок перебора.
     """
 
-    def similarity(left: set[str], right: set[str]) -> float:
-        return len(left & right) / len(left | right) if left or right else 0
-
-    options = [
-        sorted(
-            (j for j, (family, _) in enumerate(after) if family in families),
-            key=lambda j, words=sentence_words: -similarity(words, after[j][1]),
-        )
-        for families, sentence_words in before
-    ]
+    originals, revisions = set(before.part_words), set(after.part_words)
+    candidates = [hedge for stack in after.stacks for hedge in stack.hedges]
+    options: list[list[int]] = []
+    priority: list[float] = []
+    for stack in stacks:
+        left = before.part_words[stack.hedges[0].part]
+        scores: dict[int, float] = {}
+        for j, candidate in enumerate(candidates):
+            if not stack.accepts(candidate):
+                continue
+            right = after.part_words[candidate.part]
+            if left and right and left != right:
+                retained = left in revisions, right in originals
+                if all(retained) or (any(retained) and left.isdisjoint(right)):
+                    continue
+            scores[j] = len(left & right) / len(left | right) if left or right else 0
+        options.append(sorted(scores, key=scores.__getitem__, reverse=True))
+        priority.append(max(scores.values(), default=0))
     owner: dict[int, int] = {}
 
     def augment(i: int, seen: set[int]) -> bool:
@@ -647,7 +736,10 @@ def _match(before: list[tuple[set[str], set[str]]], after: list[tuple[str, set[s
                 return True
         return False
 
-    return [i for i in range(len(before)) if not augment(i, set())]
+    # При нехватке пар оставляем за неизменённой фразой её собственную оговорку.
+    for i in sorted(range(len(stacks)), key=priority.__getitem__, reverse=True):
+        augment(i, set())
+    return {i: candidates[j] for j, i in owner.items()}
 
 
 def _snippet(doc: _Doc, hedge: _Hedge, width: int = 100) -> str:
@@ -667,20 +759,28 @@ def _check_hedges(
 ) -> None:
     before_doc, after_doc = _hedge_doc(before_prepared), _hedge_doc(after_prepared)
     stacks = [stack for stack in before_doc.stacks if not _exempt(before_doc, stack, issues)]
-    before = [(stack.families, before_doc.sentence_words[stack.hedges[0].sentence]) for stack in stacks]
-    after = [
-        (_group(hedge.family), after_doc.sentence_words[hedge.sentence])
-        for stack in after_doc.stacks
-        for hedge in stack.hedges
-    ]
-    for i in _match(before, after):
-        stack = stacks[i]
+    matches = _match(stacks, before_doc, after_doc)
+    for i, stack in enumerate(stacks):
         hedge = stack.hedges[0]
+        if candidate := matches.get(i):
+            # Оба утверждения переписаны. Общие слова нашлись только в других частях текста.
+            left, right = before_doc.part_words[hedge.part], after_doc.part_words[candidate.part]
+            if (
+                left.isdisjoint(right)
+                and any(left & part for part in after_doc.part_words)
+                and any(right & part for part in before_doc.part_words)
+            ):
+                detail = f"проверьте, к тому ли утверждению относится оговорка «{_snippet(before_doc, hedge)}»"
+                warnings.append(Violation(kind="оговорка", detail=detail))
+            continue
         detail = (
             f"пропала «{' '.join(_surface(before_prepared, hedge.start, hedge.end).split())}»: "
             f"{_snippet(before_doc, hedge)}"
         )
-        (warnings if stack.only_modal else violations).append(Violation(kind="оговорка", detail=detail))
+        reached = before_prepared.prose[hedge.start : hedge.end].lower() == "до" and REACHED_RE.search(
+            before_prepared.prose, before_doc.sentence_starts[hedge.sentence], hedge.start
+        )
+        (warnings if stack.only_modal or reached else violations).append(Violation(kind="оговорка", detail=detail))
 
 
 # ─── Имена, числа словами, месяцы, утверждения ──────────────────────────
@@ -1211,7 +1311,7 @@ def _check_swaps(before_prepared: Prepared, after_prepared: Prepared, warnings: 
 def validate(
     before: str, after: str, context: ContextMode = "general", marked: list[str] | None = None
 ) -> ValidationResult:
-    """Сохранность правки; с `marked` (куски из отчёта) ещё и абзацы под подсветкой, оставшиеся прежними."""
+    """Сохранность правки и, если передана разметка, покрытие подсвеченных абзацев."""
     before, after = before.replace("\r\n", "\n"), after.replace("\r\n", "\n")
     violations: list[Violation] = []
     warnings: list[Violation] = []
@@ -1223,9 +1323,22 @@ def validate(
             kind, _region_values(before, before_regions, kind), _region_values(after, after_regions, kind), violations
         )
     before_no_code, after_no_code = _strip_code(before, before_regions), _strip_code(after, after_regions)
-    _compare_exact("формула", _all(FORMULA_RE, before_no_code), _all(FORMULA_RE, after_no_code), violations)
+    before_inline, after_inline = inline_regions(before_no_code), inline_regions(after_no_code)
+    for kind in ("формула", "атрибут HTML", "заголовок ссылки"):
+        original = _region_values(before, before_inline, kind)
+        revised = _region_values(after, after_inline, kind)
+        if kind == "атрибут HTML":
+            # В адресах внутри тегов тоже можно удалить метку ИИ-инструмента.
+            original = [_html_attribute(value) for value in original]
+            revised = [_html_attribute(value) for value in revised]
+        _compare_exact(kind, original, revised, violations)
     _compare_exact("URL", _urls(before_no_code), _urls(after_no_code), violations)
-    _compare_exact("адрес ссылки", _local_link_targets(before_no_code), _local_link_targets(after_no_code), violations)
+    _compare_exact(
+        "адрес ссылки",
+        _local_link_targets(before_no_code, before_inline),
+        _local_link_targets(after_no_code, after_inline),
+        violations,
+    )
     _compare_exact(
         "ссылка на литературу",
         [citation.replace("\\", "") for citation in _all(CITATION_RE, before_no_code)],
@@ -1236,10 +1349,12 @@ def validate(
     # содержимое, как YAML-шапка; prose их не видит, поэтому сверяются целиком.
     _compare_exact("служебная часть", _service_texts(before), _service_texts(after), violations)
     _compare_exact("ссылка pandoc", _all(PANDOC_RE, before_no_code), _all(PANDOC_RE, after_no_code), violations)
+    before_quotes = mask_regions(before_no_code, before_inline)
+    after_quotes = mask_regions(after_no_code, after_inline)
     _compare_exact(
         "цитата",
-        [before_no_code[r.start + 1 : r.end - 1] for r in quote_regions(before_no_code)],
-        [after_no_code[r.start + 1 : r.end - 1] for r in quote_regions(after_no_code)],
+        [before_no_code[r.start + 1 : r.end - 1] for r in quote_regions(before_quotes)],
+        [after_no_code[r.start + 1 : r.end - 1] for r in quote_regions(after_quotes)],
         violations,
     )
     _compare_numbers(before_no_code, after_no_code, violations, warnings)
@@ -1269,7 +1384,12 @@ def validate(
     issues_after = len(analyze(after, context).issues)
     if issues_after > issues_before:
         violations.append(Violation(kind="находки", detail=f"находок стало больше: {issues_before} → {issues_after}"))
-    for paragraph in unedited_marked(before, after, marked or []):
+    matches = match_marked(before, marked) if marked is not None else None
+    coverage = coverage_for_matches(before, after, matches) if matches is not None else None
+    warnings.extend(Violation(kind="сопоставление карты", detail=problem) for problem in match_problems(matches or []))
+    for paragraph in coverage or []:
+        if not paragraph.warn:
+            continue
         preview = trim(paragraph.text[:80])
         warnings.append(Violation(kind="красный абзац без правки", detail=f"строка {paragraph.line}: «{preview}…»"))
     return ValidationResult(
@@ -1278,5 +1398,7 @@ def validate(
         warnings=warnings,
         issues_before=issues_before,
         issues_after=issues_after,
+        marked_paragraphs=coverage,
+        marked_matches=matches,
         swapped_numbers=swapped,
     )

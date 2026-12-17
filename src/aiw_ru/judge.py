@@ -17,7 +17,7 @@ from itertools import combinations
 
 from pydantic import Field
 
-from aiw_ru.antiplagiat import antiplagiat, marked_fragments
+from aiw_ru.antiplagiat import antiplagiat, marked_fragments, match_marked, match_problems
 from aiw_ru.calibration import doc_fingerprint
 from aiw_ru.compat import fixed
 from aiw_ru.types import ContextMode, Record
@@ -167,6 +167,7 @@ class JudgeReport(Record):
     # ROC AUC среднего уровня судьи и вероятности детектора против разметки отчёта.
     auc: float | None = None
     detector_auc: float | None = None
+    markup_errors: list[str] = Field(default_factory=list, exclude_if=lambda errors: not errors)
     # По прогону: доля фрагментов с ответом, лишние номера, повторы, повторы с разными уровнями, сведения о прогоне.
     coverage: list[float] = Field(default_factory=list)
     extra: list[list[int]] = Field(default_factory=list)
@@ -183,7 +184,8 @@ def judge_score(
     report = antiplagiat(source, context)
     parsed = [parse_run(answer, len(report.fragments)) for answer in answers]
     runs = [run.levels for run in parsed]
-    marks = marked_fragments(source, marked, context) if marked is not None else None
+    errors = match_problems(match_marked(source, marked or []))
+    marks = marked_fragments(source, marked, context) if marked is not None and not errors else None
     fragments: list[JudgedFragment] = []
     for number, fragment in enumerate(report.fragments, 1):
         levels = [run.get(number) for run in runs]
@@ -235,6 +237,7 @@ def judge_score(
     total = len(fragments) or 1
     return JudgeReport(
         runs=len(runs),
+        markup_errors=errors,
         prompt_version=PROMPT_VERSION,
         document_hash=doc_fingerprint(source),
         coverage=[fixed(len(run.levels) / total, 3) for run in parsed],

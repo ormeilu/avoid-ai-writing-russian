@@ -7,10 +7,10 @@ from bisect import bisect_left
 from difflib import SequenceMatcher
 from typing import Literal
 
-from aiw_ru.markdown import markdown_regions, prose_line_breaks, quote_regions
+from aiw_ru.markdown import inline_regions, markdown_regions, mask_regions, prose_line_breaks, quote_regions
 from aiw_ru.text import blank, line_col, service_ranges
 from aiw_ru.types import Record
-from aiw_ru.validate import CITATION_RE, FORMULA_RE, LINK_TARGET_RE, PANDOC_RE, URL_RE
+from aiw_ru.validate import CITATION_RE, LINK_TARGET_RE, PANDOC_RE, URL_RE
 
 TOKEN = re.compile(r"\w+|[^\w\s]|\s+")
 SOFT_BREAK = re.compile(r" ?\n[ \t]*")
@@ -45,8 +45,10 @@ class _Document:
         blocks = markdown_regions(source)
         ranges = [(r.start, r.end) for r in blocks]
         prose = blank(source, ranges)
-        ranges.extend((r.start, r.end) for r in quote_regions(prose))
-        for pattern in (CITATION_RE, FORMULA_RE, LINK_TARGET_RE, PANDOC_RE, URL_RE):
+        markup = inline_regions(prose)
+        ranges.extend((r.start, r.end) for r in markup)
+        ranges.extend((r.start, r.end) for r in quote_regions(mask_regions(prose, markup)))
+        for pattern in (CITATION_RE, LINK_TARGET_RE, PANDOC_RE, URL_RE):
             ranges.extend(match.span() for match in pattern.finditer(prose))
         ranges.extend(service_ranges(source))
         self.ranges = sorted(ranges)

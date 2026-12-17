@@ -65,6 +65,9 @@ def check(wheel: Path, runner: Runner = run) -> list[str]:
             return True
 
         expect("--version", aiw("--version"))
+        # Эти модули загружаются только при вызове своей команды.
+        for command in ("docx", "journal", "pdf-map"):
+            expect(f"{command} --help", aiw(command, "--help"))
         scan = aiw("scan", "--json", stdin=TEXT)
         if expect("scan", scan) and not json.loads(scan.out)["issues"]:
             failures.append("scan: на тексте со штампами нет находок")

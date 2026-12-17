@@ -92,7 +92,7 @@ def test_readme_commands_found():
 def test_readme_command_known_to_cli(command: str):
     """команда из README разбирается CLI: команда и параметры есть в справке"""
     args = parse(argv_of(command))
-    commands = set(re.findall(r"^ {2}([a-z]+) ", USAGE.split("Параметры:")[0], re.MULTILINE))
+    commands = set(re.findall(r"^ {2}([a-z][a-z-]*) ", USAGE.split("Параметры:")[0], re.MULTILINE))
     assert args.version or args.help or args.cmd in commands, command
     for flag in re.findall(r"(?<!\S)--?[a-z][a-z-]*", command):
         assert flag in USAGE, f"{command}: {flag}"

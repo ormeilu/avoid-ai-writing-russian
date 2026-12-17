@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from aiw_ru.compat import jsre, total, trim, trim_start
-from aiw_ru.markdown import CODE_KINDS, Region, markdown_regions, quote_regions
+from aiw_ru.markdown import CODE_KINDS, Region, inline_regions, markdown_regions, mask_regions, quote_regions
 
 LETTER = "[\\p{L}\\p{N}_]"
 WORD_START = f"(?<!{LETTER})"
@@ -256,6 +256,8 @@ class Prepared:
     text: str
     # Нормализованный текст, где код и YAML-шапка заменены пробелами.
     no_code: str
+    # Текст для проверки кавычек, без атрибутов HTML, целей и заголовков ссылок и формул.
+    quote_text: str
     # Нормализованный текст, где замаскированы все защищённые области.
     prose: str
     # Смещение в `text` → смещение в `source`.
@@ -640,9 +642,6 @@ def _mask_protected(no_code: str) -> str:
     chars = list(no_code)
     for pattern, flags in (
         ("<!--[\\s\\S]*?-->", "g"),
-        ("\\$\\$[\\s\\S]*?\\$\\$", "g"),
-        ("\\$[^$\\n]+\\$", "g"),
-        ("\\\\\\([\\s\\S]*?\\\\\\)", "g"),
         ("https?:\\/\\/[^\\s)>\\]»]+", "g"),
         ("\\]\\([^)\\n]*\\)", "g"),
         # Ссылки на литературу: [12], [3; 7], [12, с. 45]; после pandoc -t gfm скобки экранированы: \[12\].
@@ -747,7 +746,8 @@ def prepare(source: str) -> Prepared:
             non_prose.append(bounds)
     no_code = blank(text, code + ignored_text)
     service = _service_in(no_code)
-    prose = _mask_protected(blank(no_code, non_prose + service))
+    quote_text = mask_regions(no_code, inline_regions(no_code))
+    prose = _mask_protected(blank(quote_text, non_prose + service))
     # Маскировка заменяет знаки пробелами, поэтому символ на месте значит, что он в прозе.
     typographic = [
         Typographic(source_index, char)
@@ -758,6 +758,7 @@ def prepare(source: str) -> Prepared:
         source=source,
         text=text,
         no_code=no_code,
+        quote_text=quote_text,
         prose=prose,
         to_source=to_source,
         invisible=invisible,

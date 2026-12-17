@@ -320,6 +320,36 @@ def test_validate_marked_lists_unedited_red_paragraphs(cli: Cli, tmp_path: Path)
     assert "красный абзац без правки" in r.out
 
 
+def test_validate_reports_partial_coverage_and_protected_formula(cli: Cli, tmp_path: Path):
+    start = "После обеда открыли читальный зал."
+    end = "За стойкой записывали новых читателей."
+    formula = "$S = a + b + c + d + e$"
+    first = "Утром библиотекарь расставил книги по полкам и проверил все записи за неделю. " + start
+    last = end + " Студенты отнесли старые журналы в дальнюю комнату и вернулись к стойке за словарями."
+    source = tmp_path / "source.md"
+    source.write_text(f"{first}\n\n{formula}\n\n{last}", encoding="utf-8")
+    marked = tmp_path / "marked.txt"
+    marked.write_text(f"{start} {formula} {end}", encoding="utf-8")
+    revised = tmp_path / "revised.md"
+    revised.write_text(source.read_text(encoding="utf-8").replace("Утром", "После завтрака"), encoding="utf-8")
+    args = ("validate", str(source), str(revised))
+    assert "markedParagraphs" not in json.loads(cli(*args, "--json").out)
+    with_report = (*args, "--marked", str(marked))
+    result = cli(*with_report)
+    assert result.code == 0
+    assert "Покрытие подсветки" in result.out
+    assert "5 из 17" in result.out
+    assert "правка только вне подсветки" in result.out
+    assert "защищённая формула" in result.out
+    assert "красный абзац без правки" not in result.out
+    data = json.loads(cli(*with_report, "--json", "--changes").out)
+    assert data["changes"]["items"]
+    parts = data["markedParagraphs"]
+    assert [(part["line"], part["status"]) for part in parts] == [(1, "outside"), (3, "protected"), (5, "unchanged")]
+    assert (parts[0]["coveredWords"], parts[0]["totalWords"]) == (5, 17)
+    assert all("text" not in part for part in parts)
+
+
 def test_scan_many_files_json_array(cli: Cli):
     """scan нескольких файлов в JSON — массив"""
     data = json.loads(cli("scan", "--json", AI_BLOG, HUMAN_BLOG).out)
@@ -577,15 +607,16 @@ def test_calibrate_share_from_report_total(cli: Cli, tmp_path: Path):
     assert after["aiShare"] < before["aiShare"]
 
 
-def test_calibrate_warns_when_marked_not_found(cli: Cli, tmp_path: Path):
-    """calibrate предупреждает, если размеченный кусок не найден в документе"""
+def test_calibrate_refuses_when_marked_not_found(cli: Cli, tmp_path: Path):
+    """calibrate отклоняет ненайденный участок до создания файла"""
     doc = tmp_path / "doc.md"
     marked = tmp_path / "marked.txt"
     doc.write_text(AI_VAK.read_text(encoding="utf-8"), encoding="utf-8")
     marked.write_text("Этого текста в документе нет.", encoding="utf-8")
     r = cli("calibrate", "--doc", str(doc), "--marked", str(marked), cwd=tmp_path)
-    assert r.code == 0
-    assert "не найден в документе" in r.out
+    assert r.code == 2
+    assert "не найден в документе" in r.err
+    assert not (tmp_path / ".aiw-ru.json").exists()
 
 
 def test_config_flag_and_env(cli: Cli, tmp_path: Path):
@@ -765,15 +796,16 @@ def test_broken_heatmap_rejected_by_validate_and_judge(cli: Cli, tmp_path: Path,
     assert "нет поля level" in r.err
 
 
-def test_calibrate_truncated_heatmap_read_as_text(cli: Cli, tmp_path: Path, report_doc: Path):
-    """неразобранный JSON (оборванный heat.json) читается как текст, как раньше: код 0 и предупреждение"""
+def test_calibrate_truncated_heatmap_refused(cli: Cli, tmp_path: Path, report_doc: Path):
+    """Оборванный JSON нельзя принимать за текстовую разметку."""
     marked = tmp_path / "heat.json"
     marked.write_text(
         '{"share": 0.4, "fragments": [{"level": 3, "pages": [1], "text": "Карта оборвана', encoding="utf-8"
     )
     r = cli("calibrate", "--doc", str(report_doc), "--marked", str(marked), "--config", str(tmp_path / "cal.json"))
-    assert r.code == 0
-    assert "не найден в документе" in r.out
+    assert r.code == 2
+    assert "повреждён JSON" in r.err
+    assert not (tmp_path / "cal.json").exists()
 
 
 # ─── цикл калибровки по личным отчётам ──────────────────────────────────
@@ -1020,6 +1052,7 @@ def test_skill_lists_skills(cli: Cli):
         f"references/{n}.md"
         for n in (
             "chat",
+            "docx",
             "environments",
             "judge",
             "models",
@@ -1033,7 +1066,12 @@ def test_skill_lists_skills(cli: Cli):
         )
     ]
     assert data[1]["description"].startswith("Подготовка русского текста")
-    assert data[1]["files"] == ["references/antiplagiat.md", "references/domate.md"]
+    assert data[1]["files"] == [
+        "references/antiplagiat.md",
+        "references/domate.md",
+        "references/journal.md",
+        "references/pdf-map.md",
+    ]
 
 
 def test_skill_files_in_hidden_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1740,3 +1778,86 @@ def test_judge_json_and_score_name_prompt_version(cli: Cli, tmp_path: Path):
     assert "Прогоны разошлись на два уровня и больше: фрагменты 1" in out
     data = json.loads(cli("judge", "score", "--json", str(AI_VAK), "--answers", str(first)).out)
     assert data["runMeta"] == [{"model": "свежий агент"}]
+
+
+def test_validate_reports_partial_coverage_independently_of_facts(cli: Cli, tmp_path: Path):
+    first = "К вечеру почтальон разнёс всю почту по домам."
+    second = "Сосед закрыл дверь и вышел на крыльцо."
+    other = "На станции открыли буфет и зал ожидания."
+    source, edit, marked = (tmp_path / name for name in ("source.md", "edit.md", "marked.txt"))
+    source.write_text(f"{first} {second}", encoding="utf-8")
+    edit.write_text(f"В полдень почтальон раздал письма. {second}", encoding="utf-8")
+    args = ("validate", str(source), str(edit), "--marked", str(marked))
+    marked.write_text(f"{first}\n\n{other}\n\n{second}", encoding="utf-8")
+    result = cli(*args, "--json")
+    assert result.code == 0
+    data = json.loads(result.out)
+    assert data["ok"] and not data["violations"]
+    assert data["warnings"] == [{"kind": "сопоставление карты", "detail": "участок 2: не найден в документе"}]
+    matches = data["markedMatches"]
+    assert [m["status"] for m in matches] == ["matched", "missing", "matched"]
+    assert matches[0]["changedLines"] == [1]
+    assert "changedLines" not in matches[2]
+    assert "участок 2" in cli(*args).out
+    marked.write_text("[]", encoding="utf-8")
+    empty = json.loads(cli(*args, "--json").out)
+    assert empty["markedMatches"] == empty["markedParagraphs"] == empty["warnings"] == []
+    assert "нет подсвеченных участков" in cli(*args).out
+    marked.write_text(other, encoding="utf-8")
+    edit.write_text("Осталось 77 писем.", encoding="utf-8")
+    bad = cli(*args, "--json")
+    assert bad.code == 1
+    assert json.loads(bad.out)["markedMatches"][0]["status"] == "missing"
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_calibrate_rejects_partly_matched_batch_before_replace(cli: Cli, heat_pair: tuple[Path, Path], as_json: bool):
+    doc, marked = heat_pair
+    config = Path("saved.json")
+    args = ("calibrate", "--config", str(config), "--system", "domate")
+    good = ("--doc", str(doc), "--marked", str(marked))
+    assert cli(*args, *good).code == 0
+    before = config.read_bytes()
+    pieces = [marked.read_text(encoding="utf-8"), "Садовник убрал лопату и запер сарай."]
+    invalid = Path("partial.json" if as_json else "partial.txt")
+    invalid.write_text(
+        json.dumps([{"text": p, "level": 3} for p in pieces]) if as_json else "\n\n".join(pieces), encoding="utf-8"
+    )
+    new = Path("new.md")
+    new.write_text(doc.read_text(encoding="utf-8") + "\n\nЗа воротами цвела сирень.", encoding="utf-8")
+    result = cli(
+        *args, "--replace", "--doc", str(new), "--marked", str(marked), "--doc", str(doc), "--marked", str(invalid)
+    )
+    assert result.code == 2 and "участок 2" in result.err
+    assert config.read_bytes() == before
+
+
+def test_judge_keeps_answers_but_omits_auc_for_incomplete_markup(cli: Cli, heat_pair: tuple[Path, Path]):
+    doc, marked = heat_pair
+    answers = Path("a.txt")
+    answers.write_text("P1 none\nP2 high", encoding="utf-8")
+    marked.write_text(
+        marked.read_text(encoding="utf-8") + "\n\nЛодку привязали к старой пристани у озера.", encoding="utf-8"
+    )
+    args = ("judge", "score", str(doc), "--answers", str(answers), "--marked", str(marked))
+    data = json.loads(cli(*args, "--json").out)
+    assert data["markupErrors"] == ["участок 2: не найден в документе"]
+    assert "auc" not in data and "detectorAuc" not in data
+    assert data["fragments"][1]["levels"] == [3]
+    assert "marked" not in data["fragments"][0]
+    assert "участок 2" in cli(*args).out
+
+
+@pytest.mark.parametrize("command", ["docx", "journal", "pdf-map"])
+def test_document_command_help(cli: Cli, command: str):
+    help_result = cli(command, "--help")
+    assert help_result.code == 0 and f"aiw-ru {command}" in help_result.out
+    assert cli(command, "bad").code == 2
+
+
+@pytest.mark.parametrize("broken", ["", "  ", "null", "не карта", '{"share":0.21,"fragments":[]}'])
+def test_empty_or_invalid_json_is_not_an_empty_report(cli: Cli, report_doc: Path, broken: str):
+    Path("heat.json").write_text(broken, encoding="utf-8")
+    result = cli("calibrate", "--doc", str(report_doc), "--marked", "heat.json")
+    assert result.code == 2 and "тепловую карту" in result.err
+    assert not Path(".aiw-ru.json").exists()

@@ -422,6 +422,8 @@ AI_URL_RE = jsre(
     "|gemini\\.google\\.com|deepseek\\.com)|referrer=grok\\.com)",
     "gi",
 )
+# После значения допустимы ещё параметр, якорь или конец адреса. У chatgpt.com.example метки нет.
+AI_URL_END = jsre(r"""[&#]|[.,;:!?…]*(?:[\s)>\]»"']|$)""")
 PLACEHOLDER_RE = jsre(
     "\\[(?:Ваш[аеи]?|Вставьте|Укажите|Добавьте|Введите|Опишите|Название|Имя|Фамилия"
     # «[Дата обращения: 12.03.2026]» в записи литературы — не заглушка.
@@ -430,6 +432,17 @@ PLACEHOLDER_RE = jsre(
     "|<!--\\s*(?:добавь|добавьте|вставь|вставьте|todo|TODO|заполни|укажите|add|insert)[^>]*-->",
     "g",
 )
+
+
+def _is_query_parameter(text: str, start: int, end: int) -> bool:
+    if not AI_URL_END.match(text, end):
+        return False
+    left = start
+    while left and not text[left - 1].isspace() and text[left - 1] not in """<>"'()[]""":
+        left -= 1
+    prefix = text[left:start]
+    # В URL знак ? открывает запрос один раз. После # всё относится к якорю.
+    return "://" not in prefix or ("#" not in prefix and ("?" in prefix) == (text[start] == "&"))
 
 
 def _detect_fingerprints(ctx: _Ctx) -> None:
@@ -504,6 +517,8 @@ def _detect_fingerprints(ctx: _Ctx) -> None:
         ("placeholder", PLACEHOLDER_RE, "заполнить реальным содержимым или удалить предложение"),
     ):
         for match in pattern.finditer(prepared.no_code):
+            if type_ == "ai-url" and not _is_query_parameter(prepared.no_code, *match.span()):
+                continue
             _add(ctx, type_, type_, "P0", match.start(), match.group(), hint)
     if ctx.mode != "technical":
         for match in MARK_TAG_RE.finditer(prepared.no_code):
@@ -602,14 +617,13 @@ def _detect_typography(ctx: _Ctx, text_blocks: list[Block]) -> None:
     prepared, mode = ctx.prepared, ctx.mode
     if mode == "chat":
         return
-    # Кавычки считаем по тексту без кода (в prose они замаскированы как цитаты). В записях
+    # В quote_text остались кавычки прозы, которые в prose уже скрыты как цитаты. В записях
     # литературы кавычки стоят как в источнике, поэтому служебные части пропускаем.
-    for match in STRAIGHT_QUOTES_RE.finditer(prepared.no_code):
+    for match in STRAIGHT_QUOTES_RE.finditer(prepared.quote_text):
         if CYR.search(match.group(1) or "") and not _hits_range(prepared.service, match.start(), len(match.group())):
-            _add(
-                ctx, "straight-quotes", "straight", "P2", match.start(), match.group(), "«ёлочки» вместо прямых кавычек"
-            )
-    for match in ENGLISH_QUOTES_RE.finditer(prepared.no_code):
+            text = prepared.no_code[match.start() : match.end()]
+            _add(ctx, "straight-quotes", "straight", "P2", match.start(), text, "«ёлочки» вместо прямых кавычек")
+    for match in ENGLISH_QUOTES_RE.finditer(prepared.quote_text):
         if CYR.search(match.group(1) or "") and not _hits_range(prepared.service, match.start(), len(match.group())):
             _add(
                 ctx,
@@ -617,7 +631,7 @@ def _detect_typography(ctx: _Ctx, text_blocks: list[Block]) -> None:
                 "english",
                 "P1",
                 match.start(),
-                match.group(),
+                prepared.no_code[match.start() : match.end()],
                 "«ёлочки»; английские кавычки в русском тексте — след машинного перевода",
             )
     for match in HYPHEN_DASH_RE.finditer(prepared.prose):
