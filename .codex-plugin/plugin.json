@@ -1,6 +1,6 @@
 {
   "name": "avoid-ai-writing-russian",
-  "version": "2.14.0",
+  "version": "2.15.0",
   "description": "Находит и убирает канцелярит и ИИ-слоп в русских текстах. Помогает подготовить работу к проверке в «Антиплагиате» (antiplagiat.ru) и «Думейте» (domate.ru).",
   "author": {
     "name": "Ilya Lubenets",
