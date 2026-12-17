@@ -34,6 +34,8 @@ from aiw_ru.antiplagiat import (
     fit,
     fit_share,
     label_fragments,
+    match_marked,
+    match_problems,
     predict,
 )
 
@@ -112,8 +114,6 @@ class Outcome:
     # Фрагментов документа; для разметки ещё и сколько из них подсвечено.
     fragments: int
     positives: int | None = None
-    # Разметка была, но ни один кусок не нашёлся в документе.
-    unmatched: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,10 +165,22 @@ def import_reports(
             outcome = Outcome(report.name, status, len(document.fragments))
         else:
             marked = report.marked or []
+            problems = match_problems(match_marked(report.text, marked))
+            if problems:
+                raise CalibrationError(
+                    f"{report.name}: "
+                    + ". ".join(problems)
+                    + ". Проверьте разметку и версию документа. Калибровка не изменена"
+                )
             labeled = [sample.model_copy(update={"doc": doc}) for sample in label_fragments(report.text, marked)]
             samples.extend(labeled)
             positives = sum(sample.y for sample in labeled)
-            outcome = Outcome(report.name, status, len(labeled), positives, bool(marked) and positives == 0)
+            if marked and not positives:
+                raise CalibrationError(
+                    f"{report.name}: участки найдены, но ни один фрагмент прозы не получил положительную метку. "
+                    "Проверьте границы и защищённые объекты. Калибровка не изменена"
+                )
+            outcome = Outcome(report.name, status, len(labeled), positives)
         records.append(
             ReportRecord(
                 doc=doc,

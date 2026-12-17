@@ -51,8 +51,6 @@ def test_heatmap_list_and_object_red_only():
         pytest.param("[не json", id="скобка и текст"),
         pytest.param("[1] Кладовщик сверил остатки с накладной и нашёл две лишние коробки.", id="ссылка в начале"),
         pytest.param("", id="пустой файл"),
-        pytest.param('[{"level": 3, "text": "обрыв', id="оборванный JSON"),
-        pytest.param('{"fragments": [}', id="лишняя скобка"),
     ],
 )
 def test_heatmap_not_recognized(raw: str):
@@ -76,9 +74,21 @@ def test_heatmap_without_red_is_empty(raw: str):
 @pytest.mark.parametrize(
     ("raw", "reason"),
     [
+        pytest.param('[{"level": 3, "text": "обрыв', "повреждён JSON", id="оборванный JSON"),
+        pytest.param('{"fragments": [}', "повреждён JSON", id="лишняя скобка"),
+        pytest.param('[{"level": 3, "text": " "}]', "нет текста подсветки", id="пустой красный фрагмент"),
         pytest.param(
             '[{"level": "bad", "text": "т"}]', 'фрагмент 1: level — 1, 2 или 3, а не "bad"', id="level словом"
         ),
+        pytest.param('{"share":0.21,"fragments":[]}', "нет фрагментов уровня 3", id="пропали все участки"),
+        pytest.param(
+            '{"share":0.21,"fragments":[{"level":2,"text":"Птицы сели на ограду у ворот."}]}',
+            "нет фрагментов уровня 3",
+            id="остались только оранжевые",
+        ),
+        pytest.param('[{"level":true,"text":"Запись."}]', "level — 1, 2 или 3", id="логический уровень"),
+        pytest.param('{"share":false,"fragments":[]}', "share —", id="логическая доля"),
+        pytest.param('{"share":"ошибка","fragments":[]}', "share —", id="доля не число"),
         pytest.param('[{"level": 4, "text": "т"}]', "фрагмент 1: level — 1, 2 или 3, а не 4", id="level больше 3"),
         pytest.param('[{"level": 0, "text": "т"}]', "фрагмент 1: level — 1, 2 или 3, а не 0", id="level 0"),
         pytest.param('[{"level": 2.5, "text": "т"}]', "фрагмент 1: level — 1, 2 или 3, а не 2.5", id="level дробный"),

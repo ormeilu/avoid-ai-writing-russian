@@ -23,7 +23,7 @@ REFERENCES = SKILLS / "avoid-ai-writing-russian" / "references"
 CATALOG_FILES = sorted(
     p
     for p in REFERENCES.glob("*.md")
-    if p.name not in ("profiles.md", "review.md", "models.md", "judge.md", "environments.md")
+    if p.name not in ("profiles.md", "review.md", "models.md", "judge.md", "environments.md", "docx.md")
 )
 PROFILES = REFERENCES / "profiles.md"
 REVIEW = REFERENCES / "review.md"

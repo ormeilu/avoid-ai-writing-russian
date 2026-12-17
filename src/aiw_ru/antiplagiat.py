@@ -29,6 +29,7 @@ from pydantic import AliasChoices, Field, ValidationError
 
 from aiw_ru.compat import fixed, jsre, num_str, to_fixed, total, trim
 from aiw_ru.detect import WEIGHTS, Internals, analyze_internal
+from aiw_ru.markdown import mask_regions, protected_blocks
 from aiw_ru.text import PLAIN_SPACES, cv, line_col, mattr, mean, plural, sentences, words
 from aiw_ru.types import ContextMode, Issue, Light, Record
 
@@ -614,9 +615,17 @@ def _reasons_for(model: Model, features: list[float]) -> list[str]:
 
 @dataclass(slots=True)
 class _RawFragment:
-    start: int
-    end: int
     text: str
+    # Границы каждого склеенного блока в prepared.prose. Между блоками могут быть таблицы и заголовки.
+    block_ranges: list[tuple[int, int]]
+
+    @property
+    def start(self) -> int:
+        return self.block_ranges[0][0]
+
+    @property
+    def end(self) -> int:
+        return self.block_ranges[-1][1]
 
 
 def _fragments_of(internals: Internals) -> list[_RawFragment]:
@@ -630,16 +639,16 @@ def _fragments_of(internals: Internals) -> list[_RawFragment]:
                 current = None
             continue
         if current is None:
-            current = _RawFragment(block.start, block.end, block.text)
+            current = _RawFragment(block.text, [(block.start, block.end)])
         else:
-            current.end = block.end
+            current.block_ranges.append((block.start, block.end))
             current.text += f"\n\n{block.text}"
         if len(words(current.text)) >= MIN_FRAGMENT_WORDS:
             fragments.append(current)
             current = None
     if current is not None:
         if fragments and len(words(current.text)) < MIN_FRAGMENT_WORDS / 2:
-            fragments[-1].end = current.end
+            fragments[-1].block_ranges.extend(current.block_ranges)
             fragments[-1].text += f"\n\n{current.text}"
         else:
             fragments.append(current)
@@ -831,48 +840,107 @@ def _tokens(text: str) -> list[tuple[int, int, str]]:
     return [(match.start(), match.end(), match.group().lower().replace("ё", "е")) for match in WORD_RE.finditer(text)]
 
 
-def _find(doc_words: list[str], piece_words: list[str], start: int, *, last: bool = False) -> int | None:
-    """Первое вхождение начала (или конца, `last`) куска не раньше `start`: по 6 словам, если не нашлось — по 3."""
-    for k in (6, 5, 4, 3):
-        if len(piece_words) < k:
+class MarkedMatch(Record):
+    """Результат поиска одной области. Смещения в исходнике есть только у однозначной пары границ."""
+
+    number: int
+    status: Literal["matched", "missing", "partial", "ambiguous", "short"]
+    start_found: bool = False
+    end_found: bool = False
+    start: int | None = None
+    end: int | None = None
+    line: int | None = None
+    end_line: int | None = None
+    changed_lines: list[int] = Field(default_factory=list, exclude_if=lambda lines: not lines)
+
+
+MATCH_LABELS = {
+    "matched": "найден",
+    "missing": "не найден в документе",
+    "partial": "границы не подтверждены",
+    "ambiguous": "несколько совпадений",
+    "short": f"меньше {MIN_MARKED_WORDS} слов",
+}
+
+
+def _anchors(words: list[str], piece: list[str], positions: dict[str, list[int]], *, last: bool) -> list[int]:
+    """Все совпадения наиболее длинного края, от шести слов до трёх."""
+    for size in range(min(6, len(piece)), 2, -1):
+        edge = piece[-size:] if last else piece[:size]
+        hits = [i + (size if last else 0) for i in positions.get(edge[0], []) if words[i : i + size] == edge]
+        if hits:
+            return hits
+    return []
+
+
+def match_marked(source: str, marked: list[str]) -> list[MarkedMatch]:
+    """Сначала ищем весь кусок. При расхождениях внутри PDF сверяем обе границы.
+
+    Если кандидатов несколько или пропал конец, примерную длину нельзя выдавать за границу.
+    """
+    if not marked:
+        return []
+    tokens = _tokens(source)
+    words = [word for _, _, word in tokens]
+    positions: dict[str, list[int]] = {}
+    for i, word in enumerate(words):
+        positions.setdefault(word, []).append(i)
+    lines = [0, *(i + 1 for i, char in enumerate(source) if char == "\n")]
+    matches: list[MarkedMatch] = []
+    for number, text in enumerate(marked, 1):
+        piece = [word for _, _, word in _tokens(text)]
+        size = len(piece)
+        if size < MIN_MARKED_WORDS:
+            matches.append(MarkedMatch(number=number, status="short"))
             continue
-        probe = piece_words[-k:] if last else piece_words[:k]
-        for i in range(start, len(doc_words) - k + 1):
-            if doc_words[i : i + k] == probe:
-                return i + k - 1 if last else i
-    return None
+        starts = _anchors(words, piece, positions, last=False)
+        stops = _anchors(words, piece, positions, last=True)
+        match = MarkedMatch(number=number, status="missing", start_found=bool(starts), end_found=bool(stops))
+        matches.append(match)
+        if not starts and not stops:
+            continue
+        match.status = "partial"
+        # Полное совпадение важнее повторного заголовка в оглавлении. При расхождениях
+        # не соединяем начало с далёким концом или концом того же короткого повтора.
+        pairs: list[tuple[int, int]] = []
+        for i in starts:
+            if i + size <= len(words) and words[i : i + size] == piece:
+                pairs.append((i, i + size))
+                if len(pairs) == 2:
+                    break
+        if not pairs:
+            for i in starts:
+                left = bisect_left(stops, i + max(MIN_MARKED_WORDS, size // 2 + 1))
+                right = bisect_right(stops, i + size * 1.5 + 20)
+                pairs.extend((i, j) for j in stops[left : min(right, left + 2)])
+                if len(pairs) > 1:
+                    break
+        if len(pairs) > 1:
+            match.status = "ambiguous"
+        elif pairs:
+            first, stop = pairs[0]
+            match.status = "matched"
+            match.start, match.end = tokens[first][0], tokens[stop - 1][1]
+            match.line = bisect_right(lines, match.start)
+            match.end_line = bisect_right(lines, match.end - 1)
+    return matches
 
 
 def marked_spans(source: str, marked: list[str]) -> list[tuple[int, int]]:
-    """Куски из отчёта как диапазоны знаков документа.
+    """Однозначно найденные области отчёта, полуинтервалы в исходном тексте."""
+    return [(m.start, m.end) for m in match_marked(source, marked) if m.start is not None and m.end is not None]
 
-    Кусок ищется по первым и последним словам, поэтому переносы строк, разметка, кавычки
-    и мелкие расхождения текстового слоя PDF внутри куска не мешают. Если конец не нашёлся
-    или кусок вышел заметно длиннее себя, засчитывается только его начало длиной в сам кусок.
-    """
-    tokens = _tokens(source)
-    doc_words = [word for _, _, word in tokens]
-    spans: list[tuple[int, int]] = []
-    for piece in marked:
-        piece_words = [word for _, _, word in _tokens(piece)]
-        if len(piece_words) < MIN_MARKED_WORDS:
+
+def match_problems(matches: list[MarkedMatch]) -> list[str]:
+    problems: list[str] = []
+    for match in matches:
+        if match.status == "matched":
             continue
-        first_start = _find(doc_words, piece_words, 0)
-        if first_start is None:
-            continue
-        # Начало куска встречается и раньше, чем сам кусок: заголовок раздела стоит ещё в оглавлении.
-        # Берём первое вхождение начала, после которого близко находится и конец.
-        start_word: int | None = first_start
-        end_word: int | None = None
-        while start_word is not None:
-            end_word = _find(doc_words, piece_words, start_word, last=True)
-            if end_word is not None and end_word - start_word + 1 <= len(piece_words) * 1.5 + 20:
-                break
-            start_word = _find(doc_words, piece_words, start_word + 1)
-        if start_word is None or end_word is None:
-            start_word, end_word = first_start, min(first_start + len(piece_words), len(tokens)) - 1
-        spans.append((tokens[start_word][0], tokens[end_word][1]))
-    return spans
+        reason = MATCH_LABELS[match.status]
+        if match.status == "partial" and match.start_found != match.end_found:
+            reason = "не найден конец" if match.start_found else "не найдено начало"
+        problems.append(f"участок {match.number}: {reason}")
+    return problems
 
 
 @dataclass(slots=True)
@@ -892,26 +960,29 @@ class MarkedFragment:
 def marked_fragments(source: str, marked: list[str], context: ContextMode = "academic") -> list[MarkedFragment]:
     """Фрагменты документа (те же, что у `antiplagiat`) с тем, насколько их подсветил отчёт.
 
-    Фрагмент считается подсвеченным, если куски из отчёта покрывают больше половины его слов
-    или какой-то кусок целиком лежит внутри него. Первое нужно тепловой карте «Думейта», где
-    подсветка идёт через несколько абзацев; второе — подсветке предложениями в «Антиплагиате».
+    Учитываем только слова прозы и списков. Фрагмент получает метку, если подсвечено
+    не меньше половины его слов. Засчитываем и короткий кусок, если он целиком лежит
+    внутри фрагмента и захватывает хотя бы одно его слово.
     """
     _, internals = analyze_internal(source, context)
     prepared = internals.prepared
-    spans = marked_spans(source, marked)
-    tokens = _tokens(source)
+    spans = sorted(marked_spans(source, marked))
     fragments: list[MarkedFragment] = []
     for raw in _fragments_of(internals):
-        start = prepared.to_source[raw.start] if raw.start < len(prepared.to_source) else raw.start
-        end = prepared.to_source[raw.end] if raw.end < len(prepared.to_source) else raw.end
-        inside = [token for token in tokens if start <= token[0] < end]
-        covered = sum(1 for token in inside if any(span_start <= token[0] < span_end for span_start, span_end in spans))
+        start, end = prepared.to_source[raw.start], prepared.to_source[raw.end]
+        starts = [
+            prepared.to_source[word.start()]
+            for left, right in raw.block_ranges
+            for word in WORD_RE.finditer(prepared.prose, left, right)
+        ]
+        pieces, holds_piece = _word_ranges(starts, spans, start, end)
+        covered = sum(stop - first for first, stop in pieces)
         fragments.append(
             MarkedFragment(
                 start=start,
                 end=end,
-                coverage=covered / len(inside) if inside else 0,
-                holds_piece=any(start <= span_start and span_end <= end for span_start, span_end in spans),
+                coverage=covered / len(starts) if starts else 0,
+                holds_piece=holds_piece,
             )
         )
     return fragments
@@ -922,13 +993,26 @@ def marked_fragments(source: str, marked: list[str], context: ContextMode = "aca
 # потеряли только неразрывные пробелы, остались на прежнем уровне, а правка с сохранением 90 % букв
 # вывела из красного 13 абзацев из 16.
 UNEDITED_SIMILARITY = 0.98
-# Короче этого абзац не проверяется: заголовки и подписи часто нельзя менять. Заголовки, HTML, рисунки и
-# таблицы тоже пропускаются: это не проза.
+# Короткие абзацы показываем в покрытии без предупреждения: подписи часто нельзя менять.
 UNEDITED_MIN_WORDS = 15
-PARAGRAPH_RE = jsre("[^\\n](?:[^\\n]|\\n(?![ \\t]*\\n))*", "g")
+PARAGRAPH_RE = re.compile(r"^[^\S\n]*\S[^\n]*(?:\n[^\S\n]*\S[^\n]*)*", re.MULTILINE)
 
 
 NOT_PROSE_PREFIXES = ("#", "<", "![", "|")
+
+
+class MarkedParagraph(Record):
+    """Покрытие абзаца или защищённого объекта в исходнике. Предупреждение зависит от всего абзаца."""
+
+    line: int
+    covered_words: int
+    total_words: int
+    status: Literal["unchanged", "changed", "outside", "protected"]
+    warn: bool
+    protected_kind: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    text: str = Field(exclude=True, repr=False)
+    start: int = Field(exclude=True, repr=False)
+    similarity: float = Field(exclude=True, repr=False)
 
 
 @dataclass(slots=True)
@@ -969,6 +1053,24 @@ class AfterParagraphs:
         longest = math.floor(length * (2 - UNEDITED_SIMILARITY) / UNEDITED_SIMILARITY) + 1
         return self._by_length[bisect_left(self._lengths, shortest) : bisect_right(self._lengths, longest)]
 
+    def replacements(self, originals: dict[int, str]) -> dict[int, list[str]]:
+        """Для каждого изменённого абзаца ищем замену между соседними совпадениями.
+
+        Так повтор той же фразы в другом месте документа не скрывает правку под подсветкой.
+        При разбиении или слиянии абзацев проверяем все абзацы замены.
+        """
+        starts = list(originals)
+        replacements: dict[int, list[str]] = {}
+        matcher = SequenceMatcher(None, list(originals.values()), self.texts)
+        for action, old_start, old_end, new_start, new_end in matcher.get_opcodes():
+            if action != "replace":
+                continue
+            candidates = self.texts[new_start:new_end]
+            paired = old_end - old_start == len(candidates)
+            for i, start in enumerate(starts[old_start:old_end]):
+                replacements[start] = [candidates[i]] if paired else candidates
+        return replacements
+
 
 def _best_similarity(paragraph: str, candidates: AfterParagraphs) -> float:
     """Наибольшее совпадение абзаца с абзацами итога, которые могут дойти до порога."""
@@ -982,38 +1084,134 @@ def _best_similarity(paragraph: str, candidates: AfterParagraphs) -> float:
     return best
 
 
-def unedited_marked(before: str, after: str, marked: list[str]) -> list[UneditedParagraph]:
-    """Абзацы исходника под подсветкой отчёта, которые в итоге остались прежними.
+def _kept_parts(tokens: list[re.Match[str]], pieces: list[tuple[int, int]], candidates: list[str]) -> bool:
+    """Сверяем подсветку в контексте соседних слов, чтобы различать повторы одной фразы."""
+    original_words = [token.group() for token in tokens]
+    for candidate in candidates:
+        revised = list(WORD_RE.finditer(candidate))
+        matches = SequenceMatcher(None, original_words, [token.group() for token in revised]).get_matching_blocks()
+        for first, stop in pieces:
+            block = next((match for match in matches if match.a <= first and stop <= match.a + match.size), None)
+            if block is None:
+                break
+            # Слова совпали. Проверяем ещё пунктуацию между ними после нормализации пробелов и дефисов.
+            shift = block.b - block.a
+            original = tokens[first].string[tokens[first].start() : tokens[stop - 1].end()]
+            replacement = candidate[revised[first + shift].start() : revised[stop - 1 + shift].end()]
+            if _normalized_paragraph(original) != replacement:
+                break
+        else:
+            return True
+    return False
 
-    Абзац под подсветкой — тот, где куски из отчёта покрывают больше половины слов или лежат
-    целиком. Прежним он считается, если ближайший абзац итога совпадает с ним на
-    UNEDITED_SIMILARITY: снятые неразрывные пробелы и замена дефисов правкой не считаются.
+
+def _word_ranges(
+    starts: list[int], spans: list[tuple[int, int]], start: int, end: int
+) -> tuple[list[tuple[int, int]], bool]:
+    """Переводит упорядоченные отрезки в номера слов, заодно проверяет наличие целого куска."""
+    pieces: list[tuple[int, int]] = []
+    holds_piece = False
+    for left, right in spans:
+        first, stop = bisect_left(starts, left), bisect_left(starts, right)
+        if first == stop:
+            continue
+        holds_piece |= start <= left and right <= end
+        # Объединяем только пересекающиеся участки. Между отдельными кусками возможна правка.
+        if pieces and first < pieces[-1][1]:
+            previous, previous_stop = pieces.pop()
+            first, stop = previous, max(stop, previous_stop)
+        pieces.append((first, stop))
+    return pieces, holds_piece
+
+
+def marked_paragraphs(before: str, after: str, marked: list[str]) -> list[MarkedParagraph]:
+    """Все пересечения прозы и защищённых объектов с подсветкой, включая короткие края длинного куска.
+
+    Для статуса сверяем саму подсветку. Для предупреждения сохраняем прежний порог
+    сходства всего абзаца, если в нём подсвечена хотя бы половина слов или есть целый кусок.
     """
-    marked_ranges = marked_spans(before, marked)
-    tokens = _tokens(before)
-    token_starts = [token[0] for token in tokens]
-    after_paragraphs = AfterParagraphs([_normalized_paragraph(match.group()) for match in PARAGRAPH_RE.finditer(after)])
+    return coverage_for_matches(before, after, match_marked(before, marked))
+
+
+def coverage_for_matches(before: str, after: str, matches: list[MarkedMatch]) -> list[MarkedParagraph]:
+    """Связывает правки с каждой областью и считает суммарное покрытие без повторов слов."""
+    marked_ranges = sorted((m.start, m.end, m.number) for m in matches if m.start is not None and m.end is not None)
+    if not marked_ranges:
+        return []
+    protected = protected_blocks(before)
+    prose = mask_regions(before, protected)
+    revised = mask_regions(after, protected_blocks(after))
+    after_paragraphs = AfterParagraphs(
+        [_normalized_paragraph(match.group()) for match in PARAGRAPH_RE.finditer(revised)]
+    )
+    paragraphs = list(PARAGRAPH_RE.finditer(prose))
+    originals = {match.start(): _normalized_paragraph(match.group()) for match in paragraphs}
+    replacements = after_paragraphs.replacements(originals)
     line_starts = [0, *(index + 1 for index, char in enumerate(before) if char == "\n")]
-    unedited: list[UneditedParagraph] = []
-    for paragraph in PARAGRAPH_RE.finditer(before):
-        start, end = paragraph.start(), paragraph.end()
-        paragraph_tokens = tokens[bisect_left(token_starts, start) : bisect_left(token_starts, end)]
-        if len(paragraph_tokens) < UNEDITED_MIN_WORDS or paragraph.group().lstrip().startswith(NOT_PROSE_PREFIXES):
+    regions = [(match.start(), match.end(), "") for match in paragraphs]
+    regions.extend((region.start, region.end, region.kind) for region in protected)
+    rows: list[MarkedParagraph] = []
+    for start, end, kind in sorted(regions):
+        intersections = [(left, right, number) for left, right, number in marked_ranges if left < end and start < right]
+        spans = [(left, right) for left, right, _ in intersections]
+        if not spans:
             continue
-        covered = sum(
-            1
-            for token in paragraph_tokens
-            if any(range_start <= token[0] < range_end for range_start, range_end in marked_ranges)
+        source = before if kind else prose
+        content_start = start
+        if kind == "формула" and not source.startswith(("$", r"\("), start):
+            # Строка открытия блока Pandoc содержит метку math. Она не входит в формулу.
+            newline = source.find("\n", start, end)
+            content_start = newline + 1 if newline != -1 else end
+        tokens = list(WORD_RE.finditer(source, content_start, end))
+        starts = [token.start() for token in tokens]
+        pieces, holds_piece = _word_ranges(starts, spans, start, end)
+        line = line_col(line_starts, start)[0]
+        if not pieces and not kind:
+            continue
+        covered = sum(stop - first for first, stop in pieces)
+        similarity = 0.0
+        if kind:
+            status = "protected"
+        else:
+            text = originals[start]
+            if (
+                len(tokens) >= UNEDITED_MIN_WORDS
+                and (2 * covered >= len(tokens) or holds_piece)
+                and not text.startswith(NOT_PROSE_PREFIXES)
+            ):
+                similarity = _best_similarity(text, after_paragraphs)
+            if text in after_paragraphs.exact:
+                status = "unchanged"
+            else:
+                status = "outside"
+                for left, right, number in intersections:
+                    piece = (bisect_left(starts, left), bisect_left(starts, right))
+                    if piece[0] < piece[1] and not _kept_parts(tokens, [piece], replacements.get(start, [])):
+                        status = "changed"
+                        matches[number - 1].changed_lines.append(line)
+        rows.append(
+            MarkedParagraph(
+                start=start,
+                line=line,
+                text=_normalized_paragraph(before[start:end]),
+                covered_words=covered,
+                total_words=len(tokens),
+                status=status,
+                protected_kind=kind or None,
+                similarity=similarity,
+                warn=similarity >= UNEDITED_SIMILARITY,
+            )
         )
-        holds_piece = any(start <= range_start and range_end <= end for range_start, range_end in marked_ranges)
-        if covered / len(paragraph_tokens) < 0.5 and not holds_piece:
-            continue
-        text = _normalized_paragraph(paragraph.group())
-        similarity = _best_similarity(text, after_paragraphs)
-        if similarity >= UNEDITED_SIMILARITY:
-            line = line_col(line_starts, start)[0]
-            unedited.append(UneditedParagraph(start=start, line=line, text=text, similarity=similarity))
-    return unedited
+    return rows
+
+
+def unedited_marked(before: str, after: str, marked: list[str]) -> list[UneditedParagraph]:
+    """Прежний формат списка предупреждений для абзацев под подсветкой."""
+    return [
+        UneditedParagraph(start=row.start, line=row.line, text=row.text, similarity=row.similarity)
+        for row in marked_paragraphs(before, after, marked)
+        if row.warn
+    ]
 
 
 def label_fragments(source: str, marked: list[str]) -> list[Sample]:
@@ -1060,7 +1258,7 @@ SHOWN_VALUE_CHARS = 60
 
 
 class HeatMapError(ValueError):
-    """JSON разобран, но это не тепловая карта: нет списка фрагментов, неверный уровень, текст или страницы."""
+    """Повреждённая тепловая карта: нет списка фрагментов, неверный уровень, текст или страницы."""
 
 
 def _shown(value: object) -> str:
@@ -1072,6 +1270,8 @@ def _heat_fragment(item: object, number: int) -> HeatFragment:
     where = f"фрагмент {number}"
     if not isinstance(item, dict):
         raise HeatMapError(f'{where}: не объект {{"level", "text"}}, а {_shown(item)}')
+    if isinstance(item.get("level"), bool):
+        raise HeatMapError(f"{where}: level — {HEAT_FIELDS['level']}, а не {_shown(item['level'])}")
     try:
         return HeatFragment.model_validate(item)
     except ValidationError as error:
@@ -1083,7 +1283,7 @@ def _heat_fragment(item: object, number: int) -> HeatFragment:
 
 
 def marked_from_heatmap(raw: str, min_level: int = HEAT_RED) -> list[str] | None:
-    """Куски из тепловой карты в JSON; None, если файл не разбирается как JSON и читается как текст.
+    """Куски из тепловой карты в JSON; None для обычного текста.
 
     Тепловая карта — список `{"level", "text"}` или объект с ним в поле `fragments` (так его
     отдаёт скрипт из `skills/antiplagiat/references/domate.md`). По умолчанию берутся только
@@ -1095,13 +1295,17 @@ def marked_from_heatmap(raw: str, min_level: int = HEAT_RED) -> list[str] | None
     одни человеческие метки. Текстовый файл с фрагментами целиком JSON не бывает, поэтому в эту
     ветку не попадает, даже если начинается со скобки («[1] Иванов…»).
     """
-    stripped = raw.strip()
+    stripped = raw.removeprefix(chr(0xFEFF)).strip()
     if not stripped.startswith(("[", "{")):
         return None
     try:
         data = json.loads(stripped)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as error:
+        # Не принимаем оборванный массив объектов за текст. Ссылка «[1] …» остаётся текстом.
+        if re.match(r'^\s*(?:\{\s*(?:"|$)|\[\s*(?:\{|$))', stripped):
+            raise HeatMapError(f"повреждён JSON, строка {error.lineno}, столбец {error.colno}") from None
         return None
+    share = data.get("share") if isinstance(data, dict) else None
     if isinstance(data, dict):
         data = data.get("fragments")
         if not isinstance(data, list):
@@ -1109,7 +1313,35 @@ def marked_from_heatmap(raw: str, min_level: int = HEAT_RED) -> list[str] | None
     if not isinstance(data, list):
         return None
     items = [_heat_fragment(item, number) for number, item in enumerate(data, 1)]
+    for number, item in enumerate(items, 1):
+        if item.level >= min_level and not item.text.strip():
+            raise HeatMapError(f"фрагмент {number}: нет текста подсветки")
+    if share is not None:
+        try:
+            value = float(share)
+        except (ValueError, TypeError, OverflowError):
+            raise HeatMapError("share — доля в виде числа") from None
+        if isinstance(share, bool) or not math.isfinite(value) or value < 0:
+            raise HeatMapError("share — неотрицательная доля в виде числа")
+        if value > 0 and not any(item.level == HEAT_RED for item in items):
+            raise HeatMapError("share больше нуля, но нет фрагментов уровня 3. Проверьте выгрузку всех страниц")
     return [item.text for item in items if item.level >= min_level]
+
+
+MARKED_SPLIT_RE = jsre("\\n\\s*(?:---+\\s*)?\\n")
+
+
+def split_marked(text: str, *, expect_json: bool = False) -> list[str]:
+    """Куски из отчёта: тепловая карта в JSON (красные фрагменты) или текст через пустую строку.
+
+    Неверная тепловая карта поднимает HeatMapError, а не читается как текст.
+    """
+    heat = marked_from_heatmap(text)
+    if heat is not None:
+        return heat
+    if expect_json:
+        raise HeatMapError("ожидалась тепловая карта в JSON")
+    return [piece for piece in (trim(part) for part in MARKED_SPLIT_RE.split(text)) if piece]
 
 
 def fit(samples: list[Sample], start: Model = DEFAULT_MODEL) -> Model:

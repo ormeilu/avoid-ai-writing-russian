@@ -7,12 +7,38 @@ from dataclasses import dataclass
 from typing import Literal
 
 from markdown_it import MarkdownIt
+from markdown_it.common import html_re
+from markdown_it.helpers import parseLinkDestination, parseLinkTitle
 from markdown_it.token import Token
 
-Kind = Literal["yaml", "код", "инлайн-код", "таблица", "цитата-блок", "цитата"]
+from aiw_ru.compat import jsre
+
+Kind = Literal[
+    "yaml",
+    "код",
+    "инлайн-код",
+    "таблица",
+    "цитата-блок",
+    "цитата",
+    "атрибут HTML",
+    "адрес ссылки",
+    "заголовок ссылки",
+    "формула",
+]
 CODE_KINDS = frozenset({"код", "инлайн-код"})
 PARSER = MarkdownIt("commonmark").enable("table")
 FRONTMATTER_RE = re.compile(r"\A\ufeff?---\r?\n[\s\S]*?^---(?:\r?\n|\Z)", re.MULTILINE)
+FORMULA_RE = jsre(r"\$\$[\s\S]*?\$\$|\$[^$\n]+\$|(?<!\\|https?://\S*)\\\([\s\S]*?(?<!\\)\\\)", "g")
+# В правке с «ёлочками» распознаём и испорченное значение. Иначе при замене
+# кавычек вокруг alt исчез бы весь тег, а вместе с ним и неизменённый src.
+MISQUOTED = re.compile(r"«[^»\n]*»|“[^”\n]*”")
+HTML_ATTRIBUTE = re.compile(rf"(?<=\s){html_re.attr_name}\s*=\s*(?:{MISQUOTED.pattern}|{html_re.attr_value})")
+HTML_TAG = re.compile(rf"<[A-Za-z][A-Za-z0-9-]*(?:\s+(?:{HTML_ATTRIBUTE.pattern}|{html_re.attr_name}))*+\s*/?>")
+# Адрес после подписи либо в определении вида [имя]: адрес "заголовок".
+LINK_START = re.compile(r"(?:\]\(|^ {0,3}\[(?:\\.|[^\[\]\\\n])+\]:)[ \t]*(?:\r?\n[ \t]*)?", re.MULTILINE)
+LINK_SPACE = re.compile(r"[ \t]+(?:\r?\n[ \t]*)?|\r?\n[ \t]*")
+LINK_END = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?\)")
+REFERENCE_END = re.compile(r"[ \t]*\r?$", re.MULTILINE)
 LEGACY_ROWS = re.compile(r"^[ \t]*\|[^\r\n]*", re.MULTILINE)
 BACKTICKS = re.compile(r"`+")
 MARKDOWN_BLOCK = re.compile(r"`|~|\||>|(?:\A|\n)(?: {4}| {0,3}\t)")
@@ -25,6 +51,7 @@ class Region:
     kind: Kind
     start: int
     end: int
+    is_math: bool = False
 
 
 def _escaped(text: str, offset: int) -> bool:
@@ -122,7 +149,8 @@ def markdown_regions(text: str) -> list[Region]:
             if kind == "код":
                 # Пустые строки после блока с отступом входят в map, хотя к коду не относятся.
                 right = left + len(text[left:right].rstrip("\r\n"))
-            regions.append(Region(kind, left, right))
+            # Отдельную формулу Pandoc выводит как блок math. Для точной сверки это по-прежнему код.
+            regions.append(Region(kind, left, right, is_math=token.type == "fence" and token.info.strip() == "math"))
 
     # Строки с | в выдержке из таблицы раньше тоже считались защищёнными.
     blocks = sorted(regions, key=lambda item: item.start)
@@ -161,3 +189,78 @@ def markdown_regions(text: str) -> list[Region]:
             inline.extend(_inline_code(text, cursor, right))
     regions.extend(inline)
     return sorted(regions, key=lambda item: item.start)
+
+
+def _link_regions(text: str) -> list[Region]:
+    regions: list[Region] = []
+    for match in LINK_START.finditer(text):
+        if _escaped(text, match.start()):
+            continue
+        target = parseLinkDestination(text, match.end(), len(text))
+        if not target.ok:
+            continue
+        end = LINK_END if match.group().startswith("](") else REFERENCE_END
+        if space := LINK_SPACE.match(text, target.pos):
+            title = parseLinkTitle(text, space.end(), len(text))
+            stop = title.pos
+            if not title.ok and (broken := MISQUOTED.match(text, space.end())):
+                stop = broken.end()
+            if stop > space.end() and end.match(text, stop):
+                regions.append(Region("заголовок ссылки", space.end(), stop))
+        regions.append(Region("адрес ссылки", match.end(), target.pos))
+    return regions
+
+
+def mask_regions(text: str, regions: list[Region]) -> str:
+    """Скрывает разметку, сохраняя исходные смещения и переводы строк."""
+    if not regions:
+        return text
+    chars = list(text)
+    for region in regions:
+        chars[region.start : region.end] = re.sub(r"[^\n]", " ", text[region.start : region.end])
+    return "".join(chars)
+
+
+def inline_regions(no_code: str) -> list[Region]:
+    """Атрибуты HTML, цели и заголовки ссылок, формулы. Код уже заменён пробелами."""
+    regions: list[Region] = []
+    if "<" in no_code and "=" in no_code:
+        for tag in HTML_TAG.finditer(no_code):
+            if _escaped(no_code, tag.start()):
+                continue
+            for attr in HTML_ATTRIBUTE.finditer(no_code, tag.start(), tag.end()):
+                regions.append(Region("атрибут HTML", attr.start(), attr.end()))
+    if "](" in no_code or "]:" in no_code:
+        regions.extend(_link_regions(mask_regions(no_code, regions)))
+    if "$" in no_code or r"\(" in no_code:
+        # Экранированные скобки в адресе и знаки доллара в атрибутах не открывают формулу.
+        masked = mask_regions(no_code, regions)
+        regions.extend(Region("формула", *match.span()) for match in FORMULA_RE.finditer(masked))
+    return regions
+
+
+def formula_spans(text: str, regions: list[Region] | None = None) -> list[tuple[int, int]]:
+    """Полуинтервалы защищённых формул в исходнике, включая разделители или ограду блока math."""
+    if "$" not in text and r"\(" not in text and "math" not in text:
+        return []
+    if regions is None:
+        regions = markdown_regions(text)
+    spans = [(region.start, region.end) for region in regions if region.is_math]
+    if "$" not in text and r"\(" not in text:
+        return spans
+    # В формулах Pandoc внешние $ стоят за пределами инлайн-кода.
+    no_code = mask_regions(text, [r for r in regions if r.kind in CODE_KINDS])
+    spans.extend((r.start, r.end) for r in inline_regions(no_code) if r.kind == "формула")
+    return sorted(spans)
+
+
+def protected_blocks(text: str) -> list[Region]:
+    """Для отчёта о покрытии считаем только внешний объект, например таблицу с формулой."""
+    regions = markdown_regions(text)
+    formulas = [Region("формула", start, end) for start, end in formula_spans(text, regions)]
+    objects = [r for r in regions if not r.is_math] + formulas
+    result: list[Region] = []
+    for region in sorted(objects, key=lambda r: (r.start, -r.end)):
+        if not result or region.start >= result[-1].end:
+            result.append(region)
+    return result

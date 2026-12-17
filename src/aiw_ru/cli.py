@@ -4,6 +4,9 @@
     aiw-ru antiplagiat [файл] [--system СИСТЕМА] [--config ПУТЬ] [--explain] [--json | --jsonl]
     aiw-ru validate ИСХОДНЫЙ ИСПРАВЛЕННЫЙ [--context РЕЖИМ] [--marked ФАЙЛ] [--json]
     aiw-ru calibrate --doc ФАЙЛ (--marked ФАЙЛ | --share ДОЛЯ) [--doc … ] [--system СИСТЕМА] [--config ПУТЬ]
+    aiw-ru docx ИСХОДНЫЙ ИСПРАВЛЕННЫЙ [--json]
+    aiw-ru journal ДЕЙСТВИЕ …
+    aiw-ru pdf-map ДОКУМЕНТ ОТЧЁТ УЧАСТКИ --journal ЖУРНАЛ --revision ВЕРСИЯ [--json]
     aiw-ru judge [файл] | judge score ФАЙЛ --answers ФАЙЛ [--answers …] [--marked ФАЙЛ] [--json]
     aiw-ru classify [файл…] [--json | --jsonl]
     aiw-ru models [install]
@@ -41,6 +44,7 @@ from aiw_ru import __version__, calibration, models, skills
 from aiw_ru.antiplagiat import (
     DEFAULT_MODEL,
     FEATURE_NAMES,
+    MATCH_LABELS,
     SYSTEMS,
     TYPICAL_PROSE,
     YELLOW_BAND,
@@ -48,20 +52,22 @@ from aiw_ru.antiplagiat import (
     CalibrationFile,
     Fragment,
     HeatMapError,
+    MarkedMatch,
+    MarkedParagraph,
     Model,
     System,
     antiplagiat,
     balanced_accuracy,
     empty_calibration_file,
-    marked_from_heatmap,
     predict,
     share_error,
+    split_marked,
     zone_of,
 )
 from aiw_ru.calibration import CalibrationConflict, CalibrationError, ReportInput
 from aiw_ru.categories import TYPE_TO_SECTION
 from aiw_ru.changes import describe_changes
-from aiw_ru.compat import js_round, jsre, num_str, to_fixed, trim
+from aiw_ru.compat import js_round, num_str, to_fixed, trim
 from aiw_ru.detect import TYPE_LABELS, analyze
 from aiw_ru.judge import PROMPT_VERSION, judge_fragments, judge_prompt, judge_score
 from aiw_ru.text import cyrillic_share, model_text, plural, words
@@ -77,7 +83,7 @@ USAGE_COMMANDS = """aiw-ru — приметы ИИ-стиля в русском 
                                красный и жёлтый фрагмент вверх и до каких замеров его править
   validate ИСХОДНЫЙ НОВЫЙ      проверить, что правка не повредила код, числа, цитаты, ссылки,
                                не сняла оговорки и не добавила имён, чисел и дат; с --marked
-                               ещё и назвать абзацы под красной подсветкой отчёта без правки;
+                               показать покрытие абзацев и изменения под подсветкой отчёта;
                                --changes показывает участки правки с позициями в обоих файлах
   calibrate --doc Ф --marked Ф подстроить модель antiplagiat под ваши отчёты: документ и файл
                                с фрагментами, которые отчёт подсветил как ИИ (текст через пустую
@@ -86,6 +92,9 @@ USAGE_COMMANDS = """aiw-ru — приметы ИИ-стиля в русском 
   calibrate --doc Ф --share N  то же, если известна только итоговая доля ИИ из отчёта, %;
                                повтор того же отчёта по той же версии документа пропускается,
                                отчёт по правленой версии добавляется рядом
+  docx ИСХОДНЫЙ НОВЫЙ          сверить формулы, таблицы, ссылки и рисунки в файлах Word
+  journal ДЕЙСТВИЕ …           вести местный журнал редакций и проверок (journal --help)
+  pdf-map DOCX PDF JSON …      связать отмеченные вручную участки PDF с Word (pdf-map --help)
   judge [файл]                 задание для слепого судьи: свежий агент без контекста оценивает
                                пронумерованные фрагменты по шкале none/low/medium/high
   judge score Ф --answers A    сводка ответов судьи (--answers на каждый прогон): средний уровень
@@ -1602,6 +1611,54 @@ VALIDATE_SCOPE = (
 )
 
 
+def show_marked_paragraphs(matches: list[MarkedMatch], paragraphs: list[MarkedParagraph]) -> None:
+    out()
+    heading("Покрытие подсветки")
+    if not matches:
+        note("В разметке нет подсвеченных участков.")
+        return
+    table(
+        [
+            Col("Участок"),
+            Col("Результат", flex=True, wrap=True),
+            Col("Начало"),
+            Col("Конец"),
+            Col("Правки", flex=True, wrap=True),
+        ],
+        [
+            [
+                str(m.number),
+                MATCH_LABELS[m.status],
+                str(m.line) if m.line else ("есть" if m.start_found else "—"),
+                str(m.end_line) if m.end_line else ("есть" if m.end_found else "—"),
+                ", ".join(map(str, m.changed_lines)) or "—",
+            ]
+            for m in matches
+        ],
+    )
+    if not paragraphs:
+        return
+    labels = {
+        "unchanged": "без правки",
+        "outside": "правка только вне подсветки",
+        "changed": "правка под подсветкой",
+        "protected": "защищённая формула",
+    }
+    table(
+        [Col("Строка", justify="right"), Col("Подсвечено слов"), Col("Результат", flex=True, wrap=True)],
+        [
+            [
+                str(part.line),
+                f"{part.covered_words} из {part.total_words}" if part.total_words else "—",
+                labels[part.status]
+                if part.protected_kind in (None, "формула")
+                else f"защищено ({part.protected_kind})",
+            ]
+            for part in paragraphs
+        ],
+    )
+
+
 def cmd_validate(a: Args) -> int:
     if len(a.files) != 2:
         raise UsageError("validate ждёт два файла: исходный и исправленный")
@@ -1640,6 +1697,8 @@ def cmd_validate(a: Args) -> int:
                 [[Text.styled(warning.kind, "cyan"), warning.detail] for warning in result.warnings],
             )
             note("Код выхода они не меняют: это может быть законной правкой, сверьте с исходником.")
+        if result.marked_paragraphs is not None:
+            show_marked_paragraphs(result.marked_matches or [], result.marked_paragraphs)
         if changes is not None:
             out()
             if changes.status == "too-large":
@@ -1663,24 +1722,10 @@ def cmd_validate(a: Args) -> int:
     return 0 if result.ok else 1
 
 
-MARKED_SPLIT_RE = jsre("\\n\\s*(?:---+\\s*)?\\n")
-
-
-def split_marked(text: str) -> list[str]:
-    """Куски из отчёта: тепловая карта в JSON (красные фрагменты) или текст через пустую строку.
-
-    Неверная тепловая карта поднимает HeatMapError, а не читается как текст.
-    """
-    heat = marked_from_heatmap(text)
-    if heat is not None:
-        return heat
-    return [piece for piece in (trim(part) for part in MARKED_SPLIT_RE.split(text)) if piece]
-
-
 def read_marked(file: str | None) -> list[str]:
     """Разметка отчёта из файла --marked (None — stdin); неверная тепловая карта — ошибка до записи калибровки."""
     try:
-        return split_marked(read(file))
+        return split_marked(read(file), expect_json=bool(file and file.lower().endswith(".json")))
     except HeatMapError as error:
         raise UsageError(f"не удалось прочитать тепловую карту {file or 'stdin'}: {error}") from None
 
@@ -1734,17 +1779,11 @@ def cmd_calibrate(a: Args) -> int:
         )
 
     rows: list[list[str | Text]] = []
-    warnings: list[str] = []
     for report, outcome in zip(a.reports, result.outcomes, strict=True):
         markup = f"доля {ru(report.share)} %" if report.share is not None else report.marked or ""
         positives_cell = "—" if outcome.positives is None else str(outcome.positives)
         status = Text.styled(IMPORT_STATUS[outcome.status], "dim" if outcome.status == "skipped" else "")
         rows.append([report.doc, markup, str(outcome.fragments), positives_cell, status])
-        if outcome.unmatched:
-            warnings.append(
-                f"{report.doc}: ни один кусок из {report.marked} не найден в документе. Проверьте, что текст "
-                "скопирован из отчёта без правок и документ той же версии."
-            )
     heading("Отчёты")
     table(
         [
@@ -1756,8 +1795,6 @@ def cmd_calibrate(a: Args) -> int:
         ],
         rows,
     )
-    for warning in warnings:
-        warn(warning, "yellow")
     if not result.changed:
         note("Калибровка не изменилась: эти отчёты по этим версиям документов уже в ней.")
     out()
@@ -1901,6 +1938,8 @@ def cmd_judge_score(a: Args) -> int:
         )
         rows.append(("ROC AUC по отчёту", both))
     facts(rows)
+    for problem in report.markup_errors:
+        warn(f"ROC AUC не рассчитана. Разметка отчёта, {problem}.", "yellow")
     if report.missing:
         warn(f"Нет ответа судьи для фрагментов: {', '.join(map(str, report.missing))}.", "yellow")
     for index, (extra, conflicts) in enumerate(zip(report.extra, report.conflicts, strict=True), 1):
@@ -2250,6 +2289,19 @@ def main(argv: list[str]) -> int:
     console = make_console()
     told_outdated.clear()
     try:
+        # У команд для файлов Word и журнала собственные позиционные аргументы и справка.
+        if argv and argv[0] == "journal":
+            from aiw_ru import journal
+
+            return journal.main(argv[1:])
+        if argv and argv[0] == "docx":
+            from aiw_ru import docx
+
+            return docx.main(argv[1:])
+        if argv and argv[0] == "pdf-map":
+            from aiw_ru import pdf_map
+
+            return pdf_map.main(argv[1:])
         args = parse(argv)
         if args.version:
             sys.stdout.write(f"aiw-ru {__version__}\n")

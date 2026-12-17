@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+from aiw_ru.markdown import CODE_KINDS, markdown_regions
+
 PACKAGED = Path(__file__).resolve().parent / "data" / "skills"
 SOURCE = Path(__file__).resolve().parents[2] / "skills"
 MAIN = "avoid-ai-writing-russian"
@@ -24,9 +26,9 @@ REPOSITORY = "https://github.com/ormeilu/avoid-ai-writing-russian"
 _REPO_ONLY = re.compile(r"<!-- repo-only:start -->\n.*?<!-- repo-only:end -->\n+", re.DOTALL)
 # Вызов детектора из папки скилла в репозитории, с extra ml или без.
 _REPO_COMMAND = re.compile(r"uv run --project \.\./\.\.(?: --extra ml)? aiw-ru")
-# Ссылка на файл скилла: свой (references/…), соседний (../имя/…) или SKILL.md из references (../SKILL.md).
-_FILE_LINK = re.compile(r"\[([^\]]+)\]\((?:\.\./([\w-]+)/)?(SKILL\.md|references/[^)\s]+)\)")
-_PARENT_SKILL = re.compile(r"`\.\./SKILL\.md`")
+# В старых справках ссылкой на родительский скилл служит путь в обратных кавычках.
+_FILE_LINK = re.compile(r"(?<![!\\])\[([^\[\]\n]+)\]\(([^()\s]+)\)|`\.\./SKILL\.md`")
+_REFERENCE = re.compile(r"references/([\w.-]+\.md)")
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 # Заголовок раздела каталога: темы файла (##) и подразделы (###), как уровни словаря.
 _HEADING = re.compile(r"^#{2,3} (.+?)\s*$", re.MULTILINE)
@@ -130,25 +132,54 @@ def _command(skill: str, file: str) -> str:
     return f"`aiw-ru skill {skill}`" if file == "SKILL.md" else f"`aiw-ru skill {skill} {file}`"
 
 
-def rewrite(text: str, name: str) -> str:
-    """Текст скилла для агента без репозитория: команды через `aiw-ru`, файлы через `aiw-ru skill`."""
+def _link_commands(skills: dict[str, Skill], name: str, file: str | None) -> dict[str, str]:
+    """Пути относительно открытого файла, только к справкам из пакета и точкам входа."""
+    links: dict[str, str] = {}
+    if file is not None and not _REFERENCE.fullmatch(file):
+        return links
+
+    for owner, skill in skills.items():
+        if not re.fullmatch(r"[\w-]+", owner) or (file is not None and owner != name):
+            continue
+        prefix = "" if owner == name else f"../{owner}/"
+        links["../SKILL.md" if file else prefix + "SKILL.md"] = _command(owner, "SKILL.md")
+        for path in skill.files:
+            if reference := _REFERENCE.fullmatch(path):
+                links[reference[1] if file else prefix + path] = _command(owner, path)
+    return links
+
+
+def rewrite(text: str, name: str, file: str | None = None, *, skills: dict[str, Skill] | None = None) -> str:
+    """Замени пути в тексте скилла на команды. Без file ссылки считаются от SKILL.md."""
     text = _REPO_ONLY.sub("", text)
     text = _REPO_COMMAND.sub("aiw-ru", text)
     for old, new in _REPO_NOTES:
         text = text.replace(old, new)
 
+    if skills is None:
+        skills = {skill.name: skill for skill in all_skills()}
+    commands = _link_commands(skills, name, file)
+    protected = [r for r in markdown_regions(text) if r.kind in CODE_KINDS or r.kind == "yaml"]
+
     def link(match: re.Match[str]) -> str:
-        command = _command(match[2] or name, match[3])
+        if match[1] is None:
+            # Только отдельное `../SKILL.md`, а не часть примера внутри кода.
+            parent = commands.get("../SKILL.md")
+            if parent and any(r.kind == "инлайн-код" and (r.start, r.end) == match.span() for r in protected):
+                return f"SKILL.md ({parent})"
+            return match[0]
+        command = commands.get(match[2].removeprefix("./"))
+        if not command or any(r.start <= match.start() < r.end for r in protected):
+            return match[0]
         # Подпись-путь («../x/SKILL.md») заменяется командой целиком.
         return command if "/" in match[1] or match[1].endswith(".md") else f"{match[1]} ({command})"
 
-    text = _FILE_LINK.sub(link, text)
-    return _PARENT_SKILL.sub(f"SKILL.md ({_command(name, 'SKILL.md')})", text)
+    return _FILE_LINK.sub(link, text)
 
 
-def for_cli(text: str, name: str) -> str:
+def for_cli(text: str, name: str, *, skills: dict[str, Skill] | None = None) -> str:
     """SKILL.md для агента без репозитория, с пояснением сверху."""
-    text = rewrite(text, name)
+    text = rewrite(text, name, skills=skills)
     note = (
         "> Скилл выведен командой `aiw-ru skill`. Детектор вызывается как `aiw-ru …`; флаг `--extra ml` "
         "нужен только при запуске из репозитория, здесь его пропускай. Остальные файлы скилла выводит "
@@ -167,8 +198,8 @@ def read(name: str, file: str | None = None) -> str:
         raise SkillError(f"нет скилла {name}; есть: {', '.join(skills)}")
     folder = root() / name
     if file is None:
-        return for_cli((folder / "SKILL.md").read_text(encoding="utf-8"), name)
+        return for_cli((folder / "SKILL.md").read_text(encoding="utf-8"), name, skills=skills)
     if file not in skills[name].files:
         listed = ", ".join(skills[name].files) or "других файлов нет"
         raise SkillError(f"в скилле {name} нет файла {file}; есть: {listed}")
-    return rewrite((folder / file).read_text(encoding="utf-8"), name)
+    return rewrite((folder / file).read_text(encoding="utf-8"), name, file, skills=skills)

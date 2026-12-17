@@ -44,6 +44,8 @@ def test_good_wheel_passes(tmp_path: Path):
     assert check(tmp_path / "aiw_ru.whl", runner) == []
     commands = [argv[argv.index("--with") + 2 :] for argv in runner.calls]
     assert ["aiw-ru", "skill", "antiplagiat", "references/domate.md"] in commands
+    for command in ("docx", "journal", "pdf-map"):
+        assert ["aiw-ru", command, "--help"] in commands
 
 
 @pytest.mark.parametrize(
@@ -55,6 +57,7 @@ def test_good_wheel_passes(tmp_path: Path):
             id="модуль из рабочей копии",
         ),
         pytest.param(FakeRunner(heavy=["numpy", "torch"]), "тяжёлые пакеты: numpy, torch", id="тяжёлые пакеты"),
+        pytest.param(FakeRunner(broken="pdf-map"), "pdf-map --help: код 1", id="нет модуля для карты"),
         pytest.param(
             FakeRunner(broken="references/domate.md"), "skill antiplagiat references/domate.md: код 1", id="файл скилла"
         ),

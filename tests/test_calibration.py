@@ -165,9 +165,7 @@ def test_edited_version_adds_samples(doc: str, red: list[str]):
 @pytest.mark.parametrize(
     "change",
     [
-        pytest.param(
-            {"marked": ["Заново выписанный кусок, которого не было в прежней разметке отчёта."]}, id="другие куски"
-        ),
+        pytest.param({"marked": []}, id="новая карта без подсветки"),
         pytest.param({"system_version": "6.0"}, id="новая версия системы"),
     ],
 )
@@ -219,7 +217,7 @@ def test_old_samples_without_document_kept(doc: str, red: list[str]):
     old = Calibration(model=DEFAULT_MODEL, samples=[Sample(f=[0.1] * 7, y=1), Sample(f=[0.0] * 7, y=0)])
     added = import_reports(old, [marked_report(doc, red)], today=TODAY).calibration
     assert added.samples[:2] == old.samples
-    other = marked_report(doc, ["Заново выписанный кусок, которого не было в прежней разметке отчёта."])
+    other = marked_report(doc, [])
     replaced = import_reports(added, [other], today=TODAY, replace=True).calibration
     assert replaced.samples[:2] == old.samples
 

@@ -22,7 +22,15 @@ from aiw_ru import (
     predict_share,
     share_error,
 )
-from aiw_ru.antiplagiat import Contribution, features_for, green_below, typical_window, zone_of
+from aiw_ru.antiplagiat import (
+    Contribution,
+    features_for,
+    green_below,
+    marked_paragraphs,
+    typical_window,
+    unedited_marked,
+    zone_of,
+)
 
 # ─── antiplagiat ────────────────────────────────────────────────────────
 
@@ -59,6 +67,148 @@ def test_label_by_highlighted_pieces(read_fixture: Callable[[str], str]):
     ]
     samples = label_fragments(doc, marked)
     assert len([s for s in samples if s.y == 1]) == 1
+
+
+# ─── покрытие абзацев подсветкой отчёта ────────────────────────────────
+
+LEFT = "На рассвете бригада подняла со дна старый колокол с затонувшей баржи."
+FIRST = "Дежурный записал время подъёма колокола."
+MIDDLE = (
+    "Капитан осмотрел находку, сверил метку на ободе с рисунком из журнала и позвал корабельного мастера на палубу."
+)
+LAST = "Матрос укрыл колокол сухим брезентом."
+RIGHT = "На берегу груз уже ждал смотритель музея вместе с двумя помощниками."
+
+
+def test_marked_paragraphs_show_both_edges_but_warn_only_about_the_middle():
+    before = f"{LEFT} {FIRST}\n\n{MIDDLE}\n\n{LAST} {RIGHT}"
+    marked = [f"{FIRST} {MIDDLE} {LAST}"]
+
+    rows = marked_paragraphs(before, before, marked)
+
+    assert [(row.line, row.covered_words, row.total_words, row.status, row.warn) for row in rows] == [
+        (1, 5, 16, "unchanged", False),
+        (3, 17, 17, "unchanged", True),
+        (5, 5, 16, "unchanged", False),
+    ]
+    assert rows[1].model_dump() == {
+        "line": 3,
+        "coveredWords": 17,
+        "totalWords": 17,
+        "status": "unchanged",
+        "warn": True,
+    }
+    (warning,) = unedited_marked(before, before, marked)
+    assert (warning.start, warning.line, warning.text, warning.similarity) == (before.index(MIDDLE), 3, MIDDLE, 1)
+
+
+def test_marked_paragraphs_distinguish_edits_on_each_side_of_highlight():
+    before = f"{LEFT} {FIRST}\n\n{MIDDLE}\n\n{LAST} {RIGHT}"
+    after = before.replace(LEFT, "Колокол уже на борту.").replace(LAST, "Матрос принёс брезент.")
+
+    rows = marked_paragraphs(before, after, [f"{FIRST} {MIDDLE} {LAST}"])
+
+    assert [(row.status, row.warn) for row in rows] == [("outside", False), ("unchanged", True), ("changed", False)]
+
+
+def test_marked_paragraphs_warn_at_exactly_half_and_show_short_paragraphs():
+    first = "Вдоль реки на камнях появились первые следы бобров."
+    second = "К полудню егеря нашли ещё два свежих следа."
+    before = f"{first} {second}\n\nУже смеркалось."
+
+    rows = marked_paragraphs(before, before, [f"{second} Уже смеркалось."])
+
+    assert [(row.covered_words, row.total_words, row.warn) for row in rows] == [(8, 16, True), (2, 2, False)]
+
+
+def test_marked_paragraphs_count_overlapping_pieces_once_and_warn_for_a_whole_piece():
+    before = f"{LEFT} {FIRST} {RIGHT}"
+    marked = [FIRST, f"баржи. {FIRST}", FIRST]
+
+    (row,) = marked_paragraphs(before, before.replace("время ", "время\u00a0"), marked)
+
+    assert (row.covered_words, row.total_words, row.status, row.warn) == (6, 27, "unchanged", True)
+
+
+def test_marked_paragraphs_check_each_piece_in_the_same_paragraph():
+    before = f"{FIRST} {MIDDLE} {LAST}"
+    marked = [LAST, FIRST]
+
+    (outside,) = marked_paragraphs(before, before.replace(MIDDLE, "Капитан позвал мастера."), marked)
+    (changed,) = marked_paragraphs(before, before.replace("брезентом", "холстом"), marked)
+
+    assert (outside.status, changed.status) == ("outside", "changed")
+
+
+def test_marked_paragraphs_report_inline_formula_separately_and_compare_only_prose():
+    formula = "$a + b + c + d = e$"
+    before = f"{LEFT} {formula} {FIRST}"
+    after = before.replace(formula, "$x = y$")
+
+    rows = marked_paragraphs(before, after, [before])
+
+    assert [(row.line, row.covered_words, row.total_words, row.status, row.warn) for row in rows] == [
+        (1, 16, 16, "unchanged", True),
+        (1, 5, 5, "protected", False),
+    ]
+    (formula_row,) = marked_paragraphs(before, after, [formula])
+    assert formula_row.status == "protected"
+    assert unedited_marked(before, after, [formula]) == []
+
+
+@pytest.mark.parametrize(("opening", "closing"), [("$$", "$$"), ("``` math", "```"), ("~~~math", "~~~")])
+def test_marked_paragraphs_count_formula_body_but_report_opening_line(opening: str, closing: str):
+    formula = f"{opening}\na + b + c + d = e\n{closing}"
+    before = f"{LEFT}\n\n{formula}\n\n{MIDDLE}"
+
+    rows = marked_paragraphs(before, before, [before])
+
+    assert [(row.line, row.covered_words, row.total_words, row.status, row.warn) for row in rows] == [
+        (1, 11, 11, "unchanged", False),
+        (3, 5, 5, "protected", False),
+        (7, 17, 17, "unchanged", True),
+    ]
+
+
+def test_marked_paragraphs_do_not_credit_a_copy_in_another_paragraph():
+    before = f"{LEFT} {FIRST}\r\n \r\n{MIDDLE}\r\n\r\n{FIRST} {RIGHT}"
+    after = before.replace(FIRST, "Дежурный заполнил журнал.", 1)
+
+    rows = marked_paragraphs(before, after, [f"{FIRST} {MIDDLE}"])
+
+    assert [(row.line, row.status) for row in rows] == [(1, "changed"), (3, "unchanged")]
+
+
+def test_marked_paragraphs_track_the_marked_occurrence_of_a_repeated_sentence():
+    before = f"{FIRST} {MIDDLE} {FIRST}"
+    after = before.replace(FIRST, "Дежурный заполнил журнал.", 1)
+
+    # Для выбора первого из двух совпадений отчёт захватывает начало следующей фразы.
+    (row,) = marked_paragraphs(before, after, [FIRST + " Капитан осмотрел"])
+
+    assert row.status == "changed"
+
+
+def test_marked_paragraphs_ignore_inline_formula_for_minimum_length():
+    before = f"{LEFT} $a + b + c + d = e$"
+
+    prose, formula = marked_paragraphs(before, before, [before])
+
+    assert (prose.total_words, prose.warn) == (11, False)
+    assert (formula.total_words, formula.warn) == (5, False)
+
+
+def test_marked_paragraphs_keep_warning_threshold_independent_of_status():
+    after = MIDDLE.replace("метку", "метки")
+
+    (row,) = marked_paragraphs(MIDDLE, after, [MIDDLE])
+
+    assert (row.status, row.warn) == ("changed", True)
+    (warning,) = unedited_marked(MIDDLE, after, [MIDDLE])
+    assert 0.98 <= warning.similarity < 1
+
+
+# ─── калибровка ────────────────────────────────────────────────────────
 
 
 def test_calibration_does_not_hurt_training_accuracy():
@@ -365,3 +515,22 @@ def test_typical_window_bounds(goal: float):
     low, high = int(found[1]), int(found[2])
     assert typical(low) <= goal < typical(low + 1)
     assert typical(high) <= goal < typical(high - 1)
+
+
+def test_match_preserves_unconfirmed_boundaries_without_guessing():
+    from aiw_ru.antiplagiat import marked_spans, match_marked
+
+    source = f"{FIRST} {MIDDLE}\n\n{FIRST} {RIGHT}"
+    pieces = [FIRST, f"{MIDDLE} {LAST}", f"{LAST} {RIGHT}", LAST, "Две строки.", f"{FIRST} {RIGHT}"]
+    matches = match_marked(source, pieces)
+    assert [(m.status, m.start_found, m.end_found) for m in matches] == [
+        ("ambiguous", True, True),
+        ("partial", True, False),
+        ("partial", False, True),
+        ("missing", False, False),
+        ("short", False, False),
+        ("matched", True, True),
+    ]
+    assert all(m.start is None and m.end is None for m in matches[:-1])
+    assert marked_spans(source, pieces) == [(source.rindex(FIRST), len(source) - 1)]
+    assert matches[-1].line == matches[-1].end_line == 3
